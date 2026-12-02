@@ -103,15 +103,19 @@ DEVUELVE EXACTAMENTE ESTE JSON, sin nada alrededor:
 """
 
 
-def _voces_para_instruccion(idioma, voz_fija=""):
+def _voces_para_instruccion(idioma, voz_fija="", proveedor=None):
     """Catalogo recortado a lo que ayuda a decidir: propias y nativas primero.
 
     Las voces PROPIAS de la cuenta (clonadas) van las primeras y marcadas: si
     el canal se ha clonado una voz, «una voz de hombre cercana» casi siempre
     quiere decir esa. Y `voz_fija` entra en la lista aunque cayera fuera del
     recorte, porque `_validar` la exige dentro.
+
+    El catalogo es el del PROVEEDOR de la voz fija si la hay --una voz de
+    Cartesia no esta en el de ElevenLabs--, y si no el que se pida.
     """
-    fichas = p4_voz.listar_voces(idioma or "es")
+    proveedor = p4_voz.proveedor_de_voz(voz_fija) or proveedor
+    fichas = p4_voz.listar_voces(idioma or "es", proveedor=proveedor)
     recorte = list(fichas[:MAX_VOCES])
     if voz_fija and all(f["id"] != voz_fija for f in recorte):
         recorte = [f for f in fichas if f["id"] == voz_fija] + recorte
@@ -124,8 +128,8 @@ def _voces_para_instruccion(idioma, voz_fija=""):
                       + ("  [VOZ PROPIA DEL CANAL, clonada]" if propia else "")
                       + ("" if ficha.get("nativa", True) else "  [no nativa]"))
     if not lineas:
-        raise RuntimeError(f"no hay ninguna voz de Cartesia para el idioma "
-                           f"{idioma!r}: no se puede elegir por descripcion")
+        raise RuntimeError(f"no hay ninguna voz para el idioma {idioma!r} en el "
+                           f"catalogo: no se puede elegir por descripcion")
     return "\n".join(lineas), {f["id"] for f in recorte}
 
 
@@ -165,7 +169,7 @@ def _validar(datos, ids):
 
 
 def proponer(encargo, idioma="es", ajuste=None, avisar=None, proyecto_id=None,
-             cwd=None, peticion="", ritmo="", voz_fija=""):
+             cwd=None, peticion="", ritmo="", voz_fija="", proveedor=None):
     """Describe como quieres que suene y devuelve voz y mandos.
 
     `ritmo` es una frase sobre el MONTAJE ("planos de unos 2 s de media"), no
@@ -180,10 +184,14 @@ def proponer(encargo, idioma="es", ajuste=None, avisar=None, proyecto_id=None,
 
     avisa(0.05, "leyendo el catalogo de voces")
     voz_fija = str(voz_fija or "").strip()
-    voces, ids = _voces_para_instruccion(idioma, voz_fija)
+    proveedor = p4_voz.proveedor_de_voz(voz_fija) or proveedor
+    voces, ids = _voces_para_instruccion(idioma, voz_fija, proveedor)
     if voz_fija and voz_fija not in ids:
+        nombre = p4_voz.NOMBRE_PROVEEDOR.get(
+            p4_voz.normalizar_proveedor(proveedor,
+                                        p4_voz.proveedor_de_configuracion()), "")
         raise RuntimeError(f"la voz elegida a mano ({voz_fija}) no esta en el "
-                           f"catalogo de esta cuenta de Cartesia para "
+                           f"catalogo de esta cuenta de {nombre} para "
                            f"{idioma!r}: revisa la clave o el idioma")
     por_fase = cli_claude.por_defecto_de(PASO)
     ajuste = ajuste or {"modelo": por_fase["modelo"],
@@ -222,7 +230,8 @@ def proponer(encargo, idioma="es", ajuste=None, avisar=None, proyecto_id=None,
     if voz_fija:
         # por si el agente se despisto: la voz es la fija, con su nombre real
         elegido["voz_id"] = voz_fija
-        nombre = next((f.get("nombre") for f in p4_voz.listar_voces(idioma or "es")
+        nombre = next((f.get("nombre") for f in p4_voz.listar_voces(
+                           idioma or "es", proveedor=proveedor)
                        if f["id"] == voz_fija), "")
         elegido["voz_nombre"] = nombre or elegido.get("voz_nombre") or voz_fija
     elegido["tokens"] = comun.tokens_de_cli(sobre)

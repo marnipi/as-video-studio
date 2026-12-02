@@ -969,6 +969,7 @@ def crear_proyecto(cuerpo: dict = Body(default=None)):
         # un ajuste ilegible no puede impedir crear un proyecto: se queda con
         # el valor por defecto del paso, que es el que habia antes de todo esto
         pass
+    _proveedor_de_partida(ctx)
     ctx.bitacora.anotar("proyecto_creado", None, {"nombre": nombre, "id": proyecto.id})
     return {"proyecto": ficha_proyecto(ctx),
             "pasos": [ficha_paso(ctx, p["id"]) for p in PASOS]}
@@ -1864,14 +1865,25 @@ def previsualizar_voz(pid: str, cuerpo: dict = Body(default=None)):
 def catalogo_voces_global(idioma: str = Query(default=None),
                           nativas: int = Query(default=0),
                           solo_nativas: int = Query(default=0),
-                          refrescar: int = Query(default=0)):
-    """Catalogo de voces de Cartesia, sin atarlo a ningun proyecto."""
+                          refrescar: int = Query(default=0),
+                          proveedor: str = Query(default=None)):
+    """Catalogo de voces, sin atarlo a ningun proyecto.
+
+    Del proveedor que se pida, y si no se pide, del de Configuracion: es el
+    catalogo en el que se eligen las voces de los videos y estilos nuevos.
+    """
     if PASOS_MODULOS is None:
         raise ErrorApi(503, f"los pasos no se han podido cargar: {ERROR_PASOS}")
+    voz = PASOS_MODULOS.p4_voz
     try:
-        voces = PASOS_MODULOS.p4_voz.listar_voces(
+        proveedor = voz.normalizar_proveedor(proveedor,
+                                             voz.proveedor_de_configuracion())
+    except ValueError as fallo:
+        raise ErrorApi(400, str(fallo))
+    try:
+        voces = voz.listar_voces(
             idioma=idioma, refrescar=bool(refrescar),
-            solo_nativas=bool(nativas or solo_nativas))
+            solo_nativas=bool(nativas or solo_nativas), proveedor=proveedor)
     # BaseException Y NO Exception: los motores estan escritos como CLI y abortan
     # con SystemExit --«No encuentro CARTESIA_API_KEY»--, que no es un
     # `Exception`. Se colaba por debajo, subia entera y el navegador recibia un
@@ -1880,7 +1892,9 @@ def catalogo_voces_global(idioma: str = Query(default=None),
     except (Exception, SystemExit) as fallo:  # noqa: BLE001
         raise ErrorApi(502, f"no se ha podido leer el catalogo de voces: {fallo}")
     return {"voces": voces, "total": len(voces), "idioma": idioma,
-            "solo_nativas": bool(nativas or solo_nativas)}
+            "solo_nativas": bool(nativas or solo_nativas),
+            "proveedor": proveedor,
+            "proveedor_nombre": voz.NOMBRE_PROVEEDOR.get(proveedor, proveedor)}
 
 
 # ------------------------------------------------------------ voz descrita
@@ -1896,7 +1910,8 @@ def _correr_voz_descrita(avisar, ctx, encargo, idioma, ajuste):
         raise RuntimeError(f"los pasos no se han podido cargar: {ERROR_PASOS}")
     elegido = PASOS_MODULOS.voz_descrita.proponer(
         encargo, idioma=idioma, ajuste=ajuste, avisar=avisar,
-        proyecto_id=ctx.id, cwd=ctx.proyecto.raiz)
+        proyecto_id=ctx.id, cwd=ctx.proyecto.raiz,
+        proveedor=_proveedor_del_video(ctx))
     ctx.bitacora.anotar("voz_descrita", "voz", {
         "encargo": encargo[:200], "voz": elegido.get("voz_nombre"),
         "velocidad": elegido.get("velocidad"),
@@ -6378,6 +6393,7 @@ def guardar_claves(cuerpo: dict = Body(default=None)):
     anotar_global("claves_guardadas", {
         "openai": len(ficha["openai"]),
         "cartesia": ficha["cartesia"]["puesta"],
+        "elevenlabs": ficha["elevenlabs"]["puesta"],
         "cuentas_cli": len(ficha["claude_cli"]["cuentas"])})
     ficha["cuentas_imagen"] = _cuentas_de_imagen()
     return ficha
@@ -6736,6 +6752,8 @@ def _foto_para_asistente(pid, pantalla=None):
                          "SIN PONER (sin ella no se generan imagenes)")
                       + "; Cartesia (voz) "
                       + ("puesta" if resumen["cartesia"]["puesta"] else "sin poner")
+                      + "; ElevenLabs (voz) "
+                      + ("puesta" if resumen["elevenlabs"]["puesta"] else "sin poner")
                       + "; Jamendo (musica) "
                       + ("puesta" if resumen["jamendo"]["puesta"] else "sin poner")
                       + "; FreeSound (efectos) "
@@ -7774,7 +7792,8 @@ def _correr_light_voz(avisar, ctx, encargo):
         ritmo=light.contexto_de_ritmo(encargo.get("ritmo")),
         # la voz elegida a mano (la clonada del canal): el agente solo pone
         # los mandos
-        voz_fija=encargo.get("voz_id") or "")
+        voz_fija=encargo.get("voz_id") or "",
+        proveedor=_proveedor_del_video(ctx))
     cambios = {c: elegido[c] for c in ("modelo", "voz_id", "voz_nombre",
                                        "velocidad", "emociones", "hueco_minimo")
                if elegido.get(c) is not None}
@@ -9592,6 +9611,35 @@ def _calidad_de_partida(ctx):
         pass     # un ajuste ilegible no puede impedir crear el video
 
 
+def _proveedor_de_partida(ctx):
+    """Quien locuta un video NUEVO, con lo que diga Configuracion.
+
+    La misma regla que la calidad: se escribe al CREAR y no se lee al grabar.
+    Un video de antes no tiene `proveedor` y sigue con el de su voz --o con
+    Cartesia si no tiene voz--, asi que cambiar el ajuste no deja obsoleta la
+    voz de nadie. Si el video ya trae una voz (la de su estilo), manda esa:
+    `p4_voz.resolver_params` saca el proveedor del id de la voz.
+    """
+    params = ctx.estado.params("voz") or {}
+    if params.get("proveedor") or params.get("voz_id"):
+        return
+    try:
+        ctx.estado.actualizar_params("voz",
+                                     {"proveedor": AJUSTES.proveedor_voz()})
+    except Exception:                                         # noqa: BLE001
+        pass     # un ajuste ilegible no puede impedir crear el video
+
+
+def _proveedor_del_video(ctx):
+    """El proveedor de la voz de un video: el de su voz, el que trae escrito o,
+    si no trae nada, el de Configuracion. Es el catalogo en el que se elige."""
+    params = ctx.estado.params("voz") or {}
+    voz = PASOS_MODULOS.p4_voz
+    return (voz.proveedor_de_voz(params.get("voz_id"))
+            or str(params.get("proveedor") or "").strip()
+            or voz.proveedor_de_configuracion())
+
+
 @app.post("/api/presets-light/{preset_id}/video", status_code=201)
 def crear_video_light(preset_id: str, cuerpo: dict = Body(default=None)):
     """Un proyecto de video nuevo con ese estilo ya aplicado. -> la ficha.
@@ -9648,6 +9696,7 @@ def crear_video_light(preset_id: str, cuerpo: dict = Body(default=None)):
     aplicado = aplicar_preset_canal(proyecto.id, preset_id)
     _referencias_propias_del_video(ctx)
     _calidad_de_partida(ctx)
+    _proveedor_de_partida(ctx)
     avisos = _sembrar_video_light(ctx, datos)
     ctx.bitacora.anotar("video_light_creado", None, {
         "preset": preset_id, "estilo": ficha_preset.get("nombre"),

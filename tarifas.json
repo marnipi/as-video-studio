@@ -31,6 +31,12 @@
     "plan": "Pro con overages",
     "nota": "Plan Pro (5 $/mes, 100.000 creditos incluidos) con overages a 65 $ por millon de creditos. En Sonic, 1 credito = 1 caracter, asi que el caracter de mas cuesta 0,000065 $. Se anota el coste MARGINAL a proposito: los 100.000 creditos incluidos ya estan pagados cada mes, y prorratear los 5 $ haria que el mismo video costara distinto segun cuanto se hubiera usado antes. Los eventos anotados antes de fijar esta tarifa no se reescriben: el historico anterior sigue sin importe."
   },
+  "tts_elevenlabs": {
+    "proveedor": "elevenlabs",
+    "modelo": "eleven_multilingual_v2",
+    "usd_por_caracter": null,
+    "nota": "Depende del plan de ElevenLabs y no se sabe: mientras este vacio, las tomas de ElevenLabs se anotan con los caracteres y sin importe. Para rellenarlo, el precio del caracter EXTRA de tu plan (los incluidos ya estan pagados cada mes, por lo mismo que en la tarifa de Cartesia). En multilingual v2 un caracter es un credito."
+  },
   "claude_cli": {
     "suma_al_total": false,
     "nota": "Va contra la suscripcion, no contra un contador con precio por llamada: se miden tokens y nunca dolares."

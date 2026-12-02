@@ -702,6 +702,40 @@ def resumen(bloques):
     return cuenta
 
 
+# ------------------------------------------------------- traduccion a ElevenLabs
+
+def para_elevenlabs(texto):
+    """El texto ya saneado, en el dialecto que entiende ElevenLabs.
+
+    El vocabulario de arriba es el de Cartesia, y el guion se escribe con el
+    venga quien venga a locutarlo. ElevenLabs entiende menos:
+
+        <break>     si, pero en SEGUNDOS: `<break time="0.7s" />`. Se conserva:
+                    es la etiqueta que de verdad importa.
+        <spell>     no existe. Se deja la sigla con las letras unidas por guion
+                    («GPT» -> «G-P-T»): asi se dice letra a letra y sigue siendo
+                    UN token, que es lo que espera el reparto de marcas.
+        speed, volume, emotion
+                    no existen, y lo que no se reconoce se puede locutar: se
+                    quitan. La velocidad general va en los ajustes de la voz.
+
+    Lo que se manda a ElevenLabs sale de aqui; lo que cuenta palabras y reparte
+    marcas sigue siendo `limpiar`, igual que con Cartesia.
+    """
+    trozos = []
+    for clase, pieza in trocear(str(texto or "")):
+        if clase == "texto":
+            trozos.append(pieza)
+        elif clase == "break":
+            trozos.append(f' <break time="{pieza / 1000.0:.1f}s" /> ')
+        elif clase == "spell":
+            trozos.append(" ".join("-".join(token) if es_inicialismo(token)
+                                   else token
+                                   for token in str(pieza).split()))
+        # speed, volume, emotion y basura: fuera
+    return " ".join("".join(trozos).split())
+
+
 # ---------------------------------------------------- filtro de marcas de vuelta
 
 def texto_de_marca(palabra):

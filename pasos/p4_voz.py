@@ -144,6 +144,73 @@ motor = _MotorVoz()
 SR = motor.SR
 
 
+class _MotorElevenLabs:
+    """El motor de ElevenLabs, pedido en cada acceso por lo mismo que `_MotorVoz`.
+
+    Las utilidades que no dependen de a quien se le pide la voz --el aire entre
+    bloques, el reparto de palabras, la cabecera WAV-- siguen saliendo de
+    `motor`: el de ElevenLabs entrega el audio a la misma frecuencia (44,1 kHz)
+    precisamente para poder compartirlas.
+    """
+
+    def __getattr__(self, nombre):
+        return getattr(comun.cargar_motor("voz_elevenlabs", "voz.py"), nombre)
+
+
+motor_el = _MotorElevenLabs()
+
+# ---------------------------------------------------------------- proveedores
+#
+# DOS PROVEEDORES Y NINGUNA MIGRACION. La voz de un video la locuta Cartesia o
+# ElevenLabs, y lo que decide cual es LA VOZ ELEGIDA: los ids de Cartesia son
+# UUID (b042270c-d46f-...) y los de ElevenLabs veinte caracteres sin guiones
+# (JBFqnCBsd6RMkjVDRZzb). Asi un video o un estilo de antes sigue sonando igual
+# --tiene un UUID puesto, va a Cartesia-- sin escribir nada en sus params, que es
+# lo que dejaria obsoleta su voz y todo lo que cuelga de ella. Y una voz de
+# ElevenLabs elegida en cualquier pantalla se locuta con ElevenLabs sin que nadie
+# tenga que acordarse de cambiar otro mando.
+#
+# `proveedor` en los params solo hace falta mientras NO hay voz elegida: lo
+# escribe la creacion del video con lo que diga Configuracion
+# (`ajustes.proveedor_voz`), y sin el ni voz el video es de Cartesia, que es lo
+# que era antes de que esto existiera.
+
+PROVEEDORES = ("cartesia", "elevenlabs")
+PROVEEDOR_POR_DEFECTO = "cartesia"
+NOMBRE_PROVEEDOR = {"cartesia": "Cartesia", "elevenlabs": "ElevenLabs"}
+
+
+def proveedor_de_voz(voz_id):
+    """El proveedor al que pertenece un id de voz, o "" si no se sabe."""
+    voz_id = str(voz_id or "").strip()
+    if not voz_id:
+        return ""
+    return "elevenlabs" if motor_el.es_id_de_voz(voz_id) else "cartesia"
+
+
+def normalizar_proveedor(valor, por_defecto=PROVEEDOR_POR_DEFECTO):
+    texto = str(valor or "").strip().lower()
+    if not texto:
+        return por_defecto
+    if texto not in PROVEEDORES:
+        raise ValueError(f"proveedor de voz desconocido: {valor!r}. "
+                         f"Validos: {', '.join(PROVEEDORES)}")
+    return texto
+
+
+def proveedor_de_configuracion():
+    """El que esta puesto en Configuracion para los videos nuevos y los catalogos."""
+    try:
+        try:
+            from . import ajustes  # noqa: PLC0415
+        except ImportError:
+            import ajustes  # noqa: PLC0415
+        return normalizar_proveedor(ajustes.proveedor_voz())
+    except Exception:                                           # noqa: BLE001
+        # un ajuste ilegible no puede dejar a nadie sin voz: lo de antes
+        return PROVEEDOR_POR_DEFECTO
+
+
 # --------------------------------------------------------------------- utiles
 
 def simulado():
@@ -329,11 +396,28 @@ def resolver_params(params):
             return por_defecto
         return valor
 
-    modelo = str(elegir("modelo", MODELO_POR_DEFECTO)).strip()
-    if modelo not in MODELOS:
-        raise ValueError(f"modelo de voz desconocido: {modelo!r}. "
-                         f"Validos: {', '.join(MODELOS)}")
     idioma = str(elegir("idioma", IDIOMA_POR_DEFECTO)).strip().lower()
+
+    # LA VOZ ELEGIDA MANDA sobre el proveedor escrito: un estilo de antes con
+    # una voz de Cartesia aplicado a un video creado con ElevenLabs en
+    # Configuracion se locuta con Cartesia, que es de quien es esa voz. Ver
+    # «proveedores» arriba.
+    voz_id = str(elegir("voz_id", "")).strip()
+    proveedor = (proveedor_de_voz(voz_id)
+                 or normalizar_proveedor(crudos.get("proveedor")))
+    eleven = proveedor == "elevenlabs"
+
+    if eleven:
+        # El modelo del preset es de Cartesia (sonic-*): aqui no significa
+        # nada, asi que solo cuenta uno que sea de ElevenLabs.
+        modelo = str(crudos.get("modelo") or "").strip()
+        if modelo not in motor_el.MODELOS:
+            modelo = motor_el.MODELO_POR_DEFECTO
+    else:
+        modelo = str(elegir("modelo", MODELO_POR_DEFECTO)).strip()
+        if modelo not in MODELOS:
+            raise ValueError(f"modelo de voz desconocido: {modelo!r}. "
+                             f"Validos: {', '.join(MODELOS)}")
 
     emociones_crudas = crudos.get("emociones")
     if emociones_crudas is None:
@@ -341,10 +425,12 @@ def resolver_params(params):
     emociones = normalizar_emociones(emociones_crudas)
     velocidad = normalizar_velocidad(elegir("velocidad", None))
 
-    voz_id = str(elegir("voz_id", "")).strip()
     if not voz_id:
         sugeridas = base.get("voces_sugeridas") or []
-        if sugeridas:
+        if eleven:
+            # las sugeridas de los presets son voces de Cartesia
+            voz_id = motor_el.VOCES.get(idioma, motor_el.VOCES["es"])["id"]
+        elif sugeridas:
             voz_id = str(sugeridas[0])
         else:
             voz_id = motor.VOCES.get(idioma, motor.VOCES["es"])["id"]
@@ -357,7 +443,7 @@ def resolver_params(params):
     if hueco < 0:
         raise ValueError("hueco_minimo no puede ser negativo")
 
-    return {
+    cfg = {
         "preset": nombre_preset or None,
         "modelo": modelo,
         "voz_id": voz_id,
@@ -370,6 +456,31 @@ def resolver_params(params):
         "controles_por": ("generation_config" if usa_generation_config(modelo)
                           else "experimental_controls"),
     }
+    if eleven:
+        # Solo cuando es ElevenLabs: la configuracion de una toma de Cartesia se
+        # queda exactamente como era, clave a clave.
+        cfg["proveedor"] = "elevenlabs"
+        cfg["voice_settings"] = construir_voice_settings(velocidad)
+        cfg["controles_por"] = "voice_settings"
+    return cfg
+
+
+def construir_voice_settings(velocidad=None):
+    """Lo que ElevenLabs entiende de nuestros mandos: la velocidad y nada mas.
+
+    Las emociones no tienen equivalente --ElevenLabs saca el tono del propio
+    texto-- y se ignoran sin error, igual que las ignora sonic-3 cuando son mas
+    de una. La velocidad es la misma tabla de `cadencia` que usa Cartesia,
+    llevada al rango mas estrecho de ElevenLabs (0,7-1,2).
+    """
+    multiplicador = _speed_sonic3(velocidad)
+    if multiplicador is None or abs(multiplicador - 1.0) < 1e-9:
+        return {}
+    return {"speed": motor_el.velocidad_api(multiplicador)}
+
+
+def es_elevenlabs(cfg):
+    return (cfg or {}).get("proveedor") == "elevenlabs"
 
 
 def _factor_velocidad(velocidad):
@@ -900,6 +1011,44 @@ def _toma_real(texto, cfg, progreso):
     return motor.wav_desde_pcm(pcm), len(pcm) / (SR * 2), palabras
 
 
+def _toma_elevenlabs(trozos, cfg, progreso):
+    """La toma con ElevenLabs, en trozos encadenados. (wav, dur, palabras).
+
+    Es el gemelo de `_toma_por_contexto`: los trozos son las secciones (o el
+    texto entero de una vez), la prosodia se mantiene entre ellos con el
+    encadenado de peticiones de ElevenLabs, y las marcas salen con tiempos
+    ABSOLUTOS. Un trozo que no quepa en una peticion se parte por fronteras de
+    bloque antes de mandarlo, nunca a mitad de frase.
+
+    Lo que se manda va traducido (`marcas_tts.para_elevenlabs`): las pausas se
+    conservan, los deletreos van con guiones y lo que ElevenLabs no entiende se
+    quita antes de que lo lea en voz alta.
+    """
+    api_key = comun.llamar_motor(motor_el.cargar_api_key)
+    tope = motor_el.TOPE_CARACTERES.get(cfg["modelo"], 9000)
+    piezas = []
+    for trozo in trozos:
+        traducido = marcas_tts.para_elevenlabs(trozo)
+        if len(traducido) > tope:
+            # por frases: en el texto ya traducido no queda ninguna etiqueta
+            # que una frontera de frase pudiera partir por la mitad
+            frases = re.split(r"(?<=[.!?…])\s+", traducido)
+            piezas.extend(motor_el.partir(frases, tope))
+        elif traducido:
+            piezas.append(traducido)
+    if not piezas:
+        raise RuntimeError("no queda texto que locutar despues de traducirlo")
+    pcm, palabras = motor_el.tts_por_trozos(
+        api_key, cfg["voz_id"], piezas, cfg["modelo"], cfg.get("idioma"),
+        cfg.get("voice_settings"), progreso)
+    if not pcm:
+        raise RuntimeError("ElevenLabs devolvio la toma sin audio")
+    if not palabras:
+        raise RuntimeError("ElevenLabs devolvio audio sin marcas de palabra: "
+                           "sin marcas no se puede sincronizar el montaje")
+    return motor_el.wav_desde_pcm(pcm), len(pcm) / (SR * 2), palabras
+
+
 def sintetizar_toma(texto, cfg, progreso=None):
     """Una toma continua de un texto -> (wav, duracion, palabras)."""
     if not texto.strip():
@@ -908,6 +1057,8 @@ def sintetizar_toma(texto, cfg, progreso=None):
     if simulado():
         avisa(0.5, "simulando toma")
         return _toma_simulada(texto, cfg)
+    if es_elevenlabs(cfg):
+        return _toma_elevenlabs([texto], cfg, avisa)
     return _toma_real(texto, cfg, avisa)
 
 
@@ -996,7 +1147,13 @@ def sintetizar_bloques(bloques, destino, cfg, avisar=None,
     trozos = [" ".join(por_bloque[bid] for bid in sec["bloques"])
               for sec in secciones]
     wav = duracion = palabras = None
-    if len(trozos) > 1 and not simulado():
+    if es_elevenlabs(cfg) and not simulado():
+        # ElevenLabs no tiene contextos ni camino de respaldo: los trozos
+        # encadenados SON la toma, y si fallan no hay otra forma de grabarla
+        # con esta voz. Las secciones quedan apuntadas igual que con Cartesia.
+        avisa(0.05, f"{len(trozos)} secciones encadenadas en ElevenLabs")
+        wav, duracion, palabras = _toma_elevenlabs(trozos, cfg, progreso)
+    elif len(trozos) > 1 and not simulado():
         avisa(0.05, f"{len(trozos)} secciones en un solo contexto")
         try:
             wav, duracion, palabras = _toma_por_contexto(trozos, cfg, progreso)
@@ -1190,10 +1347,13 @@ def previsualizar(proyecto, params, segundos=20):
     if not texto:
         raise RuntimeError("el guion no tiene texto que previsualizar")
 
+    huella = [texto, cfg["modelo"], cfg["voz_id"], cfg["idioma"],
+              cfg["experimental_controls"], simulado()]
+    if es_elevenlabs(cfg):
+        # solo entonces: las escuchas de Cartesia ya cacheadas siguen valiendo
+        huella.append(cfg.get("voice_settings") or {})
     firma = hashlib.sha256(json.dumps(
-        [texto, cfg["modelo"], cfg["voz_id"], cfg["idioma"],
-         cfg["experimental_controls"], simulado()],
-        sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+        huella, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
     carpeta = proyecto.ruta("previsualizaciones")
     os.makedirs(carpeta, exist_ok=True)
     ruta = os.path.join(carpeta, f"voz_{firma}.wav")
@@ -1349,7 +1509,20 @@ def _hay_clave():
         return False
 
 
-def listar_voces(idioma=None, refrescar=False, solo_nativas=False):
+def listar_voces(idioma=None, refrescar=False, solo_nativas=False,
+                 proveedor=None):
+    """Catalogo de voces del proveedor que toque, cacheado en disco.
+
+    Sin `proveedor`, el de Configuracion: es el catalogo en el que se eligen
+    las voces de los videos nuevos.
+    """
+    proveedor = normalizar_proveedor(proveedor, proveedor_de_configuracion())
+    if proveedor == "elevenlabs":
+        return _listar_voces_elevenlabs(idioma, refrescar)
+    return _listar_voces_cartesia(idioma, refrescar, solo_nativas)
+
+
+def _listar_voces_cartesia(idioma=None, refrescar=False, solo_nativas=False):
     """Catalogo de voces de Cartesia, cacheado en disco.
 
     El catalogo cambia poco y son varias paginas de red: se guarda en
@@ -1417,6 +1590,135 @@ def listar_voces(idioma=None, refrescar=False, solo_nativas=False):
                    "clave": huella, "voces": fichas}, fh, ensure_ascii=False,
                   indent=2)
     return _filtrar_idioma(copy.deepcopy(fichas), idioma, solo_nativas)
+
+
+# ------------------------------------------------- catalogo de ElevenLabs
+#
+# LAS VOCES DE LA CUENTA, no la biblioteca entera. La biblioteca publica de
+# ElevenLabs son miles de voces; las que se pueden usar sin mas son las de la
+# cuenta: las «premade», las que se hayan anadido desde la biblioteca y las
+# clonadas. Para usar otra se anade primero en elevenlabs.io y aparece aqui.
+#
+# Y TODAS HABLAN TODOS LOS IDIOMAS: multilingual v2 hace hablar castellano a una
+# voz inglesa (con su acento). Por eso aqui no se esconde ninguna por idioma,
+# como si hace Cartesia con `solo_nativas`: se ordenan las del idioma primero y
+# las demas detras, marcadas como no nativas.
+
+RUTA_CACHE_VOCES_EL = os.path.join(RUTA_CACHE, "voces_elevenlabs.json")
+
+#: Las categorias que son «de la cuenta» y no del catalogo de fabrica. Van
+#: delante y con `publica` en falso, como las clonadas de Cartesia.
+CATEGORIAS_PROPIAS = ("cloned", "professional", "generated")
+
+
+def _ficha_voz_elevenlabs(cruda):
+    etiquetas = cruda.get("labels") or {}
+    verificadas = [v for v in (cruda.get("verified_languages") or [])
+                   if isinstance(v, dict)]
+    locales = [str(v.get("locale") or v.get("language") or "")
+               for v in verificadas if v.get("locale") or v.get("language")]
+    idioma = str(etiquetas.get("language") or
+                 (verificadas[0].get("language") if verificadas else "") or "")
+    idioma = re.split(r"[-_]", idioma.lower())[0] if idioma else ""
+    pais = ""
+    for locale in locales:
+        partes = re.split(r"[-_]", locale)
+        if len(partes) > 1 and partes[0].lower() == idioma:
+            pais = partes[1].upper()
+            break
+    rasgos = [str(etiquetas.get(k) or "").strip()
+              for k in ("gender", "age", "accent", "descriptive", "use_case")]
+    descripcion = " ".join(str(cruda.get("description") or
+                               etiquetas.get("description") or "").split())
+    if not descripcion:
+        descripcion = ", ".join(r for r in rasgos if r)
+    return {
+        "id": cruda.get("voice_id"),
+        "nombre": cruda.get("name") or cruda.get("voice_id"),
+        "descripcion": descripcion,
+        "idioma": idioma,
+        "genero": str(etiquetas.get("gender") or ""),
+        "pais": pais,
+        "locales": locales,
+        "locales_nativos": locales,
+        "categoria": cruda.get("category") or "",
+        "pro": cruda.get("category") == "professional",
+        "publica": (cruda.get("category") or "") not in CATEGORIAS_PROPIAS,
+        "proveedor": "elevenlabs",
+    }
+
+
+def _filtrar_idioma_elevenlabs(fichas, idioma):
+    clave = str(idioma or "").strip().lower()
+    for ficha in fichas:
+        habla = (not clave or ficha.get("idioma") == clave or any(
+            str(l).lower().split("-")[0] == clave for l in ficha.get("locales", [])))
+        # sin idioma declarado (las clonadas suelen venir asi) cuenta como del
+        # idioma: es la voz que el canal se ha hecho para el
+        ficha["nativa"] = bool(habla or not ficha.get("idioma"))
+    fichas.sort(key=lambda f: (f.get("publica", True), not f["nativa"],
+                               str(f.get("nombre") or "").lower()))
+    return fichas
+
+
+def _voces_base_elevenlabs():
+    vistas, fichas = set(), []
+    for codigo, voz in motor_el.VOCES.items():
+        if voz["id"] in vistas:
+            continue
+        vistas.add(voz["id"])
+        fichas.append({"id": voz["id"], "nombre": voz["nombre"],
+                       "descripcion": "voz de fabrica, multilingue",
+                       "idioma": "en", "genero": "", "pais": "", "locales": [],
+                       "locales_nativos": [], "categoria": "premade",
+                       "pro": False, "publica": True, "proveedor": "elevenlabs"})
+    return fichas
+
+
+def _hay_clave_elevenlabs():
+    try:
+        return bool(motor_el.cargar_api_key())
+    except BaseException:                                     # noqa: BLE001
+        return False
+
+
+def _listar_voces_elevenlabs(idioma=None, refrescar=False):
+    """Las voces de la cuenta de ElevenLabs, cacheadas y con la huella de la
+    clave, por lo mismo que el catalogo de Cartesia (ver arriba)."""
+    try:
+        with open(RUTA_CACHE_VOCES_EL, "r", encoding="utf-8") as fh:
+            cache = json.load(fh)
+    except (OSError, ValueError):
+        cache = None
+    guardadas = cache.get("voces") if isinstance(cache, dict) else None
+
+    huella = ""
+    if _hay_clave_elevenlabs():
+        huella = hashlib.sha256(str(motor_el.cargar_api_key()).encode(
+            "utf-8")).hexdigest()[:12]
+    fresca = False
+    if guardadas:
+        fresca = time.time() - float(cache.get("epoch", 0)) < DIAS_CACHE_VOCES * 86400
+        if huella and cache.get("clave") != huella:
+            fresca = False
+    if guardadas and fresca and not refrescar:
+        return _filtrar_idioma_elevenlabs(copy.deepcopy(guardadas), idioma)
+    if simulado() or not huella:
+        return _filtrar_idioma_elevenlabs(
+            copy.deepcopy(guardadas or _voces_base_elevenlabs()), idioma)
+    try:
+        crudas = motor_el.descargar_voces(motor_el.cargar_api_key())
+    except BaseException:                                     # noqa: BLE001
+        if guardadas:
+            return _filtrar_idioma_elevenlabs(copy.deepcopy(guardadas), idioma)
+        raise
+    fichas = [f for f in (_ficha_voz_elevenlabs(c) for c in crudas) if f["id"]]
+    os.makedirs(RUTA_CACHE, exist_ok=True)
+    with open(RUTA_CACHE_VOCES_EL, "w", encoding="utf-8") as fh:
+        json.dump({"epoch": time.time(), "fecha": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                   "clave": huella, "voces": fichas}, fh, ensure_ascii=False,
+                  indent=2)
+    return _filtrar_idioma_elevenlabs(copy.deepcopy(fichas), idioma)
 
 
 if __name__ == "__main__":
@@ -1587,6 +1889,9 @@ def regrabar_seccion(bloques, seccion_id, cfg, meta, destino, peticion="",
 
     if simulado():
         wav_nuevo, dur_nueva, marcas_nuevas = _toma_simulada(trozo, cfg)
+    elif es_elevenlabs(cfg):
+        wav_nuevo, dur_nueva, marcas_nuevas = _toma_elevenlabs(
+            [trozo], cfg, progreso)
     else:
         wav_nuevo, dur_nueva, marcas_nuevas = _toma_por_contexto(
             [trozo], cfg, progreso)

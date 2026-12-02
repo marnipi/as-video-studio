@@ -583,7 +583,8 @@ def validar_encargo(crudo):
     # --pone la velocidad y el color-- pero la voz no se elige: es esa.
     voz_id = " ".join(str(datos.get("voz_id") or "").split())
     if voz_id and not re.match(r"^[A-Za-z0-9_-]{8,64}$", voz_id):
-        raise ErrorEncargo("«voz_id» no parece un id de voz de Cartesia")
+        raise ErrorEncargo("«voz_id» no parece un id de voz de Cartesia ni de "
+                           "ElevenLabs")
     limpio["voz_id"] = voz_id
 
     # AQUI NO HAY PERSONAJES DEL CANAL NI LLAMADAS A LA ACCION, y las dos

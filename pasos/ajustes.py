@@ -60,8 +60,14 @@ TAMANO = "1536x1024"
 #: 'imagen'.
 TOKENS_ENTRADA_POR_IMAGEN = 5114
 
+#: Quien pone la voz. Igual que la calidad, es el punto de partida de los
+#: videos NUEVOS y el catalogo de voces que se ensena; un video ya hecho sigue
+#: con el de la voz que tenga elegida (ver `p4_voz`, «proveedores»).
+PROVEEDORES_VOZ = ("cartesia", "elevenlabs")
+
 POR_DEFECTO = {
     "calidad_imagen": "low",
+    "proveedor_voz": "cartesia",
     # Si ya se ha pasado por la guia de inicio (las tarjetas que piden las
     # claves al entrar por primera vez). Vive aqui y no en el navegador
     # porque es de la instalacion, no de la pantalla: desde el movil no hay
@@ -79,6 +85,8 @@ def leer():
             salida[clave] = valor
     if salida.get("calidad_imagen") not in CALIDADES:
         salida["calidad_imagen"] = POR_DEFECTO["calidad_imagen"]
+    if salida.get("proveedor_voz") not in PROVEEDORES_VOZ:
+        salida["proveedor_voz"] = POR_DEFECTO["proveedor_voz"]
     salida["onboarding_visto"] = bool(salida.get("onboarding_visto"))
     return salida
 
@@ -98,6 +106,9 @@ def guardar(cambios):
         if clave == "calidad_imagen" and valor not in CALIDADES:
             raise ValueError(
                 f"calidad {valor!r}: solo {', '.join(CALIDADES)}")
+        if clave == "proveedor_voz" and valor not in PROVEEDORES_VOZ:
+            raise ValueError(
+                f"proveedor de voz {valor!r}: solo {', '.join(PROVEEDORES_VOZ)}")
         if clave == "onboarding_visto" and not isinstance(valor, bool):
             raise ValueError("onboarding_visto es verdadero o falso")
         actual[clave] = valor
@@ -108,6 +119,11 @@ def guardar(cambios):
 def calidad_imagen():
     """La calidad con la que arranca un proyecto nuevo."""
     return leer()["calidad_imagen"]
+
+
+def proveedor_voz():
+    """Quien locuta los videos nuevos y de quien es el catalogo de voces."""
+    return leer()["proveedor_voz"]
 
 
 def coste_por_imagen(calidad, tamano=TAMANO):

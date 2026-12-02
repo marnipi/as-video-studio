@@ -401,7 +401,7 @@ def _config_voz(proyecto, params):
         base = estado.params("voz") or {}
     base = {k: v for k, v in base.items() if k != "unidades"}
     for clave in ("preset", "modelo", "voz_id", "idioma", "velocidad",
-                  "emociones", "hueco_minimo"):
+                  "emociones", "hueco_minimo", "proveedor"):
         if params.get(clave) is not None:
             base[clave] = params[clave]
     if isinstance(params.get("voz"), dict):

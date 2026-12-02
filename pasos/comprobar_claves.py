@@ -9,6 +9,7 @@ Aqui cada proveedor tiene su prueba, elegida para que NO cueste dinero:
 
     openai     GET /v1/models              autentica; no genera nada
     cartesia   GET /voices                 lista voces; no sintetiza nada
+    elevenlabs GET /v2/voices              idem
     jamendo    GET /tracks/?limit=1        una busqueda; el plan es gratuito
     freesound  GET /search/text/?page_size=1   idem
     claude     salud_cli.probar por cuenta  (haiku, una palabra: es lo minimo)
@@ -136,6 +137,31 @@ def probar_cartesia(clave):
                                      f"{_texto_corto(respuesta)}")
 
 
+def probar_elevenlabs(clave):
+    # Las voces y no la cuenta (/v1/user): una clave con permisos recortados
+    # puede no leer la cuenta, y lo que el Estudio necesita es justo esto --
+    # leer las voces y sintetizar--.
+    if not clave:
+        return _ficha("elevenlabs", "sin_clave", "no hay clave de ElevenLabs puesta")
+    respuesta, fallo = _pedir("GET", "https://api.elevenlabs.io/v2/voices",
+                              params={"page_size": 1},
+                              headers={"xi-api-key": clave})
+    if respuesta is None:
+        return _ficha("elevenlabs", "sin_red",
+                      f"no se ha podido hablar con ElevenLabs: {fallo}")
+    if respuesta.status_code == 200:
+        return _ficha("elevenlabs", "ok",
+                      "la clave autentica y lee las voces de la cuenta. Los "
+                      "caracteres que quedan este mes se ven en elevenlabs.io")
+    if respuesta.status_code in (401, 403):
+        return _ficha("elevenlabs", "mal",
+                      f"ElevenLabs no acepta la clave ({respuesta.status_code}): "
+                      f"{_texto_corto(respuesta)}. Si es una clave con permisos "
+                      f"recortados, necesita «Voices: read» y «Text to Speech»")
+    return _ficha("elevenlabs", "mal", f"ElevenLabs contesta {respuesta.status_code}: "
+                                       f"{_texto_corto(respuesta)}")
+
+
 def probar_jamendo(clave):
     if not clave:
         return _ficha("jamendo", "sin_clave", "no hay Client ID de Jamendo; el video "
@@ -202,6 +228,7 @@ def probar_todas(cuentas_claude=(), con_claude=True):
     if salud_cli.simulado():
         for proveedor, puesta in (("openai", bool(almacen["openai"])),
                                   ("cartesia", bool(almacen["cartesia"]["clave"])),
+                                  ("elevenlabs", bool(almacen["elevenlabs"]["clave"])),
                                   ("jamendo", bool(almacen["jamendo"]["clave"])),
                                   ("freesound", bool(almacen["freesound"]["clave"]))):
             fichas.append(_ficha(proveedor, "ok" if puesta else "sin_clave",
@@ -212,6 +239,7 @@ def probar_todas(cuentas_claude=(), con_claude=True):
     pruebas = (
         (probar_openai, (almacen["openai"][0]["clave"] if almacen["openai"] else "")),
         (probar_cartesia, almacen["cartesia"]["clave"]),
+        (probar_elevenlabs, almacen["elevenlabs"]["clave"]),
         (probar_jamendo, almacen["jamendo"]["clave"]),
         (probar_freesound, almacen["freesound"]["clave"]),
     )
@@ -232,6 +260,7 @@ def probar_todas(cuentas_claude=(), con_claude=True):
 
 
 NOMBRES = {"openai": "OpenAI (imágenes)", "cartesia": "Cartesia (voz)",
+           "elevenlabs": "ElevenLabs (voz)",
            "jamendo": "Jamendo (música)", "freesound": "FreeSound (efectos)",
            "claude": "Claude"}
 

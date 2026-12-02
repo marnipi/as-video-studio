@@ -2312,7 +2312,9 @@ function pintarConfig() {
   caja.appendChild(bloquePruebaClaves());
   caja.appendChild(seccionOpenAI(ficha));
   caja.appendChild(seccionCalidadImagen());
+  caja.appendChild(seccionProveedorVoz(ficha));
   caja.appendChild(seccionCartesia(ficha));
+  caja.appendChild(seccionElevenLabs(ficha));
   caja.appendChild(seccionCLI());
   caja.appendChild(seccionOtrasClaves(ficha));
   caja.appendChild(h('div', { clase: 'fila' },
@@ -2349,6 +2351,64 @@ async function guardarCalidadImagen(calidad) {
   }
   repintarClaves();
 }
+
+
+async function guardarProveedorVoz(proveedor) {
+  const vista = estadoConfig();
+  try {
+    const r = await pedir(API.ajustes(),
+                          { method: 'PUT', cuerpo: { proveedor_voz: proveedor } });
+    vista.ajustes = { ...(vista.ajustes || {}), ajustes: r.ajustes, costes: r.costes };
+    // el catálogo de voces que haya en memoria es del otro proveedor
+    if (APP.light) APP.light.voces = {};
+  } catch (e) {
+    toast(`no se ha podido cambiar: ${e.message}`, true);
+  }
+  repintarClaves();
+}
+
+
+/* QUIÉN PONE LA VOZ: Cartesia o ElevenLabs.
+ *
+ * Como la calidad, es el punto de partida de los vídeos NUEVOS y el catálogo en
+ * el que se eligen las voces. Un vídeo o un estilo ya hechos siguen con el
+ * proveedor de la voz que tienen puesta: lo dice el propio id de la voz, así que
+ * cambiar esto no deja obsoleta ninguna locución ya pagada. */
+function seccionProveedorVoz(ficha) {
+  const datos = estadoConfig().ajustes;
+  const caja = h('section', { clase: 'bloque-config' },
+    h('div', { clase: 'fila' },
+      h('h3', {}, 'Voz — quién narra'),
+      h('span', { clase: 'crece' }),
+      datos ? pastillaEstado('ok', NOMBRE_PROVEEDOR_VOZ[datos.ajustes.proveedor_voz]
+        || datos.ajustes.proveedor_voz) : null));
+  if (!datos) {
+    caja.appendChild(h('div', { clase: 'cargando' }, 'leyendo los ajustes...'));
+    return caja;
+  }
+  const elegido = datos.ajustes.proveedor_voz || 'cartesia';
+  Object.keys(NOMBRE_PROVEEDOR_VOZ).forEach(clave => {
+    const puesto = clave === elegido;
+    const conClave = !!(ficha[clave] && ficha[clave].puesta);
+    caja.appendChild(h('button', {
+      clase: 'fila-calidad' + (puesto ? ' elegida' : ''),
+      disabled: puesto,
+      title: puesto ? 'es el que está puesto'
+        : `los vídeos nuevos se narrarán con ${NOMBRE_PROVEEDOR_VOZ[clave]}`,
+      onclick: () => guardarProveedorVoz(clave),
+    },
+      h('span', { clase: 'nombre' }, NOMBRE_PROVEEDOR_VOZ[clave]),
+      h('span', { clase: 'meta desglose' },
+        conClave ? 'clave puesta' : 'sin clave: ponla abajo')));
+  });
+  caja.appendChild(h('div', { clase: 'meta' },
+    'Es el punto de partida de los vídeos NUEVOS y el catálogo en el que eliges '
+    + 'las voces. Los vídeos y estilos que ya existen siguen con la voz que '
+    + 'tienen: no se vuelve a grabar nada.'));
+  return caja;
+}
+
+const NOMBRE_PROVEEDOR_VOZ = { cartesia: 'Cartesia', elevenlabs: 'ElevenLabs' };
 
 
 /* LA CALIDAD DE LAS IMAGENES, con lo que cuesta DE VERDAD.
@@ -2441,7 +2501,7 @@ function seccionOpenAI(ficha) {
           puesta ? cuenta.cola : 'sin poner'))),
     h('div', { clase: 'pista' },
       'La clave con la que se generan las imágenes. Imprescindible, como la de '
-      + 'Cartesia y la cuenta de Claude: sin ella no hay planos que montar.'),
+      + 'la voz y la cuenta de Claude: sin ella no hay planos que montar.'),
     h('div', { clase: 'fila-clave' }, campo,
       h('button', {
         clase: 'mini',
@@ -2494,6 +2554,42 @@ function seccionCartesia(ficha) {
           campo.value = '';
         },
       }, 'Cambiar')));
+}
+
+/* La otra voz. Con una de las dos basta: la que se usa la decide «Voz — quién
+   narra», arriba, y en cada vídeo la voz que tenga elegida. */
+function seccionElevenLabs(ficha) {
+  const el = ficha.elevenlabs || { puesta: false, cola: '' };
+  const campo = h('input', {
+    type: 'password',
+    placeholder: el.puesta ? `puesta (${el.cola})` : 'sin poner',
+  });
+  return h('section', { clase: 'bloque-config' },
+    h('div', { clase: 'fila' },
+      h('h3', {}, 'ElevenLabs — voz'),
+      h('span', { clase: 'crece' }),
+      pastillaEstado(el.puesta ? 'ok' : 'vacio', el.puesta ? el.cola : 'sin poner')),
+    h('div', { clase: 'pista' },
+      'Se crea en elevenlabs.io → Developers → API Keys. Si la limitas, necesita '
+      + '«Text to Speech» y «Voices: read». Las voces que salen son las de tu '
+      + 'cuenta: las de fábrica, las que añadas de la biblioteca y las clonadas.'),
+    h('div', { clase: 'fila-clave' }, campo,
+      h('button', {
+        clase: 'mini',
+        onclick: () => {
+          if (!campo.value.trim()) { toast('escribe la clave', true); return; }
+          guardarClaves({ elevenlabs: { clave: campo.value.trim() } });
+          campo.value = '';
+        },
+      }, 'Cambiar'),
+      (el.puesta ? h('button', {
+        clase: 'mini fantasma peligro',
+        onclick: () => {
+          if (!window.confirm('¿Quitar la clave de ElevenLabs? Los vídeos con '
+            + 'voz de ElevenLabs no se podrán volver a grabar.')) return;
+          guardarClaves({ elevenlabs: { clave: '' } });
+        },
+      }, 'Quitar') : null)));
 }
 
 /* Las cuentas del CLI: una LISTA ORDENADA, y se entra desde aquí.
@@ -2685,7 +2781,8 @@ async function probarCuentaCLI(cid) {
    que no cuestan dinero. Es el mismo bloque en Configuración y en la última
    tarjeta de la guía. */
 const NOMBRES_PROVEEDOR = {
-  openai: 'OpenAI — imágenes', cartesia: 'Cartesia — voz', jamendo: 'Jamendo — música',
+  openai: 'OpenAI — imágenes', cartesia: 'Cartesia — voz',
+  elevenlabs: 'ElevenLabs — voz', jamendo: 'Jamendo — música',
   freesound: 'FreeSound — efectos', claude: 'Claude',
 };
 
@@ -10089,12 +10186,18 @@ function vocesLight(idioma) {
       lista: catalogo.lista || [] };
     pedir(API.voces(idioma, true))
       .then(datos => {
-        APP.light.voces = { idioma, lista: datos.voces || [], pidiendo: null };
+        APP.light.voces = { idioma, lista: datos.voces || [], pidiendo: null,
+          proveedor: datos.proveedor_nombre || 'Cartesia' };
         if (['preset', 'crear'].includes(APP.light.vista)) pintarLight();
       })
       .catch(() => { APP.light.voces = { idioma, lista: [], pidiendo: null }; });
   }
   return null;
+}
+
+/* De quién es el catálogo que hay cargado: lo dice el servidor con cada lista. */
+function proveedorDeVocesLight() {
+  return (APP.light.voces || {}).proveedor || 'Cartesia';
 }
 
 /* Las voces PROPIAS de la cuenta (clonadas): un desplegable aparte de la
@@ -10111,8 +10214,8 @@ function selectorVozPropiaLight(e) {
   const propias = lista.filter(v => v.publica === false);
   if (!propias.length) {
     caja.appendChild(h('div', { clase: 'pista' },
-      'No hay voces clonadas en esta cuenta de Cartesia: la voz se elige por la '
-      + 'descripción de arriba. Si clonas una, aparecerá aquí.'));
+      `No hay voces clonadas en esta cuenta de ${proveedorDeVocesLight()}: la voz `
+      + 'se elige por la descripción de arriba. Si clonas una, aparecerá aquí.'));
     return caja;
   }
   if (e.voz_id && !propias.some(v => v.id === e.voz_id)) e.voz_id = '';
@@ -10181,7 +10284,8 @@ function selectorVozLight(ficha, voz, voces, guardar) {
       rejilla.appendChild(h('div', { clase: 'grupo-voces' }, 'Tus voces (clonadas)'));
       propias.forEach(v => rejilla.appendChild(celdaVozLight(ficha, v, voz, elegir)));
       if (catalogo.length) {
-        rejilla.appendChild(h('div', { clase: 'grupo-voces' }, 'Catálogo de Cartesia'));
+        rejilla.appendChild(h('div', { clase: 'grupo-voces' },
+          `Catálogo de ${proveedorDeVocesLight()}`));
       }
     }
     catalogo.slice(0, TOPE).forEach(v =>
@@ -10782,7 +10886,8 @@ const TARJETAS_INICIO = [
   { id: 'bienvenida', titulo: 'Bienvenido a AS Video Studio', pinta: tarjetaBienvenidaInicio },
   { id: 'claude', titulo: '1 · Tu cuenta de Claude', pinta: tarjetaClaudeInicio },
   { id: 'openai', titulo: '2 · La clave de OpenAI (imágenes)', pinta: tarjetaOpenAIInicio },
-  { id: 'cartesia', titulo: '3 · La clave de Cartesia (voz)', pinta: tarjetaCartesiaInicio },
+  { id: 'cartesia', titulo: '3 · La clave de la voz (Cartesia o ElevenLabs)',
+    pinta: tarjetaCartesiaInicio },
   { id: 'jamendo', titulo: '4 · La clave de Jamendo (música, opcional)', pinta: tarjetaJamendoInicio },
   { id: 'freesound', titulo: '5 · La clave de FreeSound (efectos, opcional)', pinta: tarjetaFreeSoundInicio },
   { id: 'listo', titulo: 'Todo listo', pinta: tarjetaFinalInicio },
@@ -11117,7 +11222,33 @@ function tarjetaCartesiaInicio() {
     ficha ? estadoClaveInicio(puesta, puesta ? ficha.cartesia.cola : '')
       : h('div', { clase: 'cargando' }, 'leyendo las claves…'),
     campoClaveInicio('la clave de Cartesia', clave => guardarClaves({ cartesia: { clave } })),
+    ...partesElevenLabsInicio(ficha),
   ];
+}
+
+/* LA OTRA VOZ, en la misma tarjeta: basta con una de las dos. Quién narra los
+   vídeos nuevos se elige después en Configuración («Voz — quién narra»). */
+function partesElevenLabsInicio(ficha) {
+  const el = (ficha && ficha.elevenlabs) || {};
+  return [
+    h('div', { clase: 'pista' },
+      'O, en vez de Cartesia, ElevenLabs. Con una de las dos basta; quién narra '
+      + 'los vídeos nuevos se elige después en Configuración.'),
+    h('ol', { clase: 'inicio-pasos' },
+      h('li', {}, 'En ', enlaceInicio('elevenlabs.io', 'https://elevenlabs.io/app/developers/api-keys'),
+        ' → Developers → API Keys → «Create API key».'),
+      h('li', {}, 'Cópiala y pégala aquí.')),
+    ficha ? estadoClaveInicio(!!el.puesta, el.cola || '')
+      : h('div', { clase: 'cargando' }, 'leyendo las claves…'),
+    campoClaveInicio('la clave de ElevenLabs',
+      clave => guardarClaves({ elevenlabs: { clave } })),
+  ];
+}
+
+/* Si hay con qué poner la voz: Cartesia O ElevenLabs. */
+function hayClaveDeVoz(ficha) {
+  return !!((ficha.cartesia && ficha.cartesia.puesta)
+    || (ficha.elevenlabs && ficha.elevenlabs.puesta));
 }
 
 function tarjetaJamendoInicio() {
@@ -11172,18 +11303,18 @@ function tarjetaFinalInicio() {
     pastillaEstado(puesta ? 'ok' : (opcional ? 'parcial' : 'error'),
       puesta ? 'puesta' : (opcional ? 'para luego' : 'sin poner')),
     h('span', {}, nombre));
-  const faltan = [!claude, !(ficha.openai && ficha.openai.length), !(ficha.cartesia && ficha.cartesia.puesta)]
+  const faltan = [!claude, !(ficha.openai && ficha.openai.length), !hayClaveDeVoz(ficha)]
     .filter(Boolean).length;
   return [
     fila('Claude — guion, catálogo, rótulos y el asistente', claude),
     fila('OpenAI — imágenes', !!(ficha.openai && ficha.openai.length)),
-    fila('Cartesia — voz', !!(ficha.cartesia && ficha.cartesia.puesta)),
+    fila('Voz — Cartesia o ElevenLabs', hayClaveDeVoz(ficha)),
     fila('Jamendo — música', !!(ficha.jamendo && ficha.jamendo.puesta), true),
     fila('FreeSound — efectos', !!(ficha.freesound && ficha.freesound.puesta), true),
     faltan
       ? h('div', { clase: 'caja-aviso' },
         `Falta${faltan > 1 ? 'n' : ''} ${faltan} de las tres que hacen falta para un vídeo `
-        + '(Claude, OpenAI y Cartesia). Sin ellas no sale el vídeo entero: se '
+        + '(Claude, OpenAI y la voz). Sin ellas no sale el vídeo entero: se '
         + 'ponen desde Configuración, el engranaje de arriba a la derecha.')
       : h('div', { clase: 'caja-info' },
         'Está todo. Lo siguiente es crear un estilo (cómo se dibuja y cómo se '

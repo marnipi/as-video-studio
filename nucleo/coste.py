@@ -146,9 +146,15 @@ def tarifa_tokens():
             for clave in ("entrada_texto", "entrada_imagen", "salida")}
 
 
-def tarifa_caracter():
-    """USD por caracter sintetizado, o None mientras no se conozca el plan."""
-    return _numero((tarifas().get("tts") or {}).get("usd_por_caracter"))
+def tarifa_caracter(proveedor=None):
+    """USD por caracter sintetizado, o None mientras no se conozca el plan.
+
+    Cada proveedor de voz tiene su tarifa: la de `tts` es la de Cartesia (la de
+    siempre) y la de ElevenLabs vive en `tts_elevenlabs`. Sin ella, sus tomas se
+    anotan con los caracteres y sin importe, que es lo honrado.
+    """
+    seccion = "tts_elevenlabs" if proveedor == "elevenlabs" else "tts"
+    return _numero((tarifas().get(seccion) or {}).get("usd_por_caracter"))
 
 
 def coste_openai(usage, tamano, calidad, imagenes=1):
@@ -610,7 +616,7 @@ def reportar_tts(caracteres, operacion="sintesis", unidad=None, tokens=None,
                  detalle=None):
     """Anota una sintesis con los caracteres que el motor de voz envio de verdad."""
     caracteres = int(caracteres or 0)
-    precio = tarifa_caracter()
+    precio = tarifa_caracter((detalle or {}).get("proveedor"))
     return _anotar("tts", operacion, unidad=unidad,
                    tokens=tokens, cantidad={"caracteres": caracteres},
                    usd=None if precio is None else precio * caracteres,
@@ -734,6 +740,27 @@ def _medir_toma_por_contexto(original):
     return medido
 
 
+def _medir_toma_elevenlabs(original):
+    """La toma con ElevenLabs: los mismos caracteres enviados, con SU tarifa.
+
+    Va aparte de `_medir_toma_por_contexto` solo por el `proveedor` del
+    detalle, que es lo que elige la tarifa (`tarifa_caracter`): con la de
+    Cartesia, una toma de ElevenLabs saldria con el precio de otro.
+    """
+    def medido(trozos, cfg, *args, **kwargs):
+        resultado = original(trozos, cfg, *args, **kwargs)
+        cfg = cfg if isinstance(cfg, dict) else {}
+        piezas = list(trozos or [])
+        reportar_tts(sum(len(str(t or "")) for t in piezas), operacion="toma",
+                     detalle={"proveedor": "elevenlabs",
+                              "modelo": cfg.get("modelo"),
+                              "voz_id": cfg.get("voz_id"),
+                              "idioma": cfg.get("idioma"),
+                              "secciones": len(piezas)})
+        return resultado
+    return medido
+
+
 def _medir_claude(operacion):
     def fabrica(original):
         def medido(*args, **kwargs):
@@ -821,6 +848,8 @@ def instrumentar(pasos=None):
         _envolver(voz, "_toma_real", _medir_toma_real, informe, "voz.toma_real")
         _envolver(voz, "_toma_por_contexto", _medir_toma_por_contexto, informe,
                   "voz.toma_por_contexto")
+        _envolver(voz, "_toma_elevenlabs", _medir_toma_elevenlabs, informe,
+                  "voz.toma_elevenlabs")
         _envolver(voz, "previsualizar", _medir_previsualizacion, informe,
                   "voz.previsualizar")
     guion = getattr(pasos, "p3_guion", None)
