@@ -22,7 +22,7 @@ set -euo pipefail
 
 VERSION_INSTALADOR="1.0.0"
 
-REPO="${ASVS_REPO:-NeverBlink/as-video-studio}"
+REPO="${ASVS_REPO:-marnipi/as-video-studio}"
 RAMA="${ASVS_RAMA:-main}"
 RAIZ="${ASVS_RAIZ:-/opt/as-video-studio}"
 USUARIO="${ASVS_USUARIO:-studio}"

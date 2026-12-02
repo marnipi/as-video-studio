@@ -15,7 +15,10 @@
 set -euo pipefail
 
 RAIZ="${ASVS_RAIZ:-/opt/as-video-studio}"
-REPO="${ASVS_REPO:-NeverBlink/as-video-studio}"
+# Esta instalacion sale de la copia marnipi/as-video-studio (con la voz de
+# ElevenLabs), no del original: si apuntara a NeverBlink, el siguiente
+# «asvs actualizar» borraria ese cambio.
+REPO="${ASVS_REPO:-marnipi/as-video-studio}"
 RAMA="${ASVS_RAMA:-main}"
 USUARIO="${ASVS_USUARIO:-studio}"
 
