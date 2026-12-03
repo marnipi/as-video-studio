@@ -250,6 +250,30 @@ try:
     igual("las propias primero", [f["nombre"] for f in lista], ["Mi voz", "George"])
     comprobar("una de fabrica en otro idioma se queda, marcada como no nativa",
               lista[1]["nativa"] is False)
+
+    print("\n== una clave que graba pero no lee las voces ==")
+
+    class SinPermiso:
+        def __getattr__(self, nombre):
+            if nombre == "descargar_voces":
+                def falla(api_key, paginas=20):
+                    raise RuntimeError("ElevenLabs /voices HTTP 401: missing_permissions: "
+                                       "The API key you used is missing the permission "
+                                       "voices_read to execute this operation.")
+                return falla
+            if nombre == "cargar_api_key":
+                return lambda: "clave-recortada"
+            return getattr(motor_el, nombre)
+
+    real, cache_real = p4_voz.motor_el, p4_voz.RUTA_CACHE_VOCES_EL
+    p4_voz.motor_el = SinPermiso()
+    p4_voz.RUTA_CACHE_VOCES_EL = os.path.join(TEMPORAL, "voces_el.json")
+    try:
+        voces = p4_voz.listar_voces("es", refrescar=True, proveedor="elevenlabs")
+        comprobar("el catalogo no falla: ensena la voz de fabrica",
+                  [v["id"] for v in voces] == [motor_el.VOCES["es"]["id"]], voces)
+    finally:
+        p4_voz.motor_el, p4_voz.RUTA_CACHE_VOCES_EL = real, cache_real
 finally:
     shutil.rmtree(TEMPORAL, ignore_errors=True)
 

@@ -153,6 +153,24 @@ def probar_elevenlabs(clave):
         return _ficha("elevenlabs", "ok",
                       "la clave autentica y lee las voces de la cuenta. Los "
                       "caracteres que quedan este mes se ven en elevenlabs.io")
+    if respuesta.status_code in (401, 403) and "missing_permissions" in respuesta.text:
+        # La clave es buena pero recortada. Lo que de verdad hace falta es
+        # grabar: un texto VACIO lo comprueba sin gastar un caracter (medido:
+        # con permiso contesta 200 y un audio vacio).
+        grabar, fallo = _pedir("POST", "https://api.elevenlabs.io/v1/text-to-speech/"
+                               "JBFqnCBsd6RMkjVDRZzb",
+                               json={"text": "", "model_id": "eleven_multilingual_v2"},
+                               headers={"xi-api-key": clave})
+        if grabar is not None and grabar.status_code == 200:
+            return _ficha("elevenlabs", "ok",
+                          "la clave graba, pero no tiene el permiso «Voices: read»: "
+                          "el catalogo solo ensena la voz de fabrica. Para usar tus "
+                          "voces, pega su ID o dale ese permiso a la clave en "
+                          "elevenlabs.io")
+        return _ficha("elevenlabs", "mal",
+                      "la clave es buena pero no tiene permiso para grabar: en "
+                      "elevenlabs.io, dale «Text to Speech» (y «Voices: read» para "
+                      "ver tus voces)")
     if respuesta.status_code in (401, 403):
         return _ficha("elevenlabs", "mal",
                       f"ElevenLabs no acepta la clave ({respuesta.status_code}): "

@@ -1708,9 +1708,14 @@ def _listar_voces_elevenlabs(idioma=None, refrescar=False):
             copy.deepcopy(guardadas or _voces_base_elevenlabs()), idioma)
     try:
         crudas = motor_el.descargar_voces(motor_el.cargar_api_key())
-    except BaseException:                                     # noqa: BLE001
+    except BaseException as error:                            # noqa: BLE001
         if guardadas:
             return _filtrar_idioma_elevenlabs(copy.deepcopy(guardadas), idioma)
+        # Una clave con permisos recortados puede grabar («Text to Speech») sin
+        # poder leer las voces («Voices: read»). Eso no es un fallo: se graba
+        # con la voz de fabrica o con la que se pegue por su ID.
+        if "missing_permissions" in str(error) or "voices_read" in str(error):
+            return _filtrar_idioma_elevenlabs(_voces_base_elevenlabs(), idioma)
         raise
     fichas = [f for f in (_ficha_voz_elevenlabs(c) for c in crudas) if f["id"]]
     os.makedirs(RUTA_CACHE, exist_ok=True)
