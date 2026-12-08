@@ -157,7 +157,14 @@ def tarifa_caracter(proveedor=None):
     return _numero((tarifas().get(seccion) or {}).get("usd_por_caracter"))
 
 
-def coste_openai(usage, tamano, calidad, imagenes=1):
+#: LO QUE SE PAGA POR UNA IMAGEN PEDIDA POR LA BATCH API, contra la normal. Es
+#: la tarifa «Batch» de OpenAI para gpt-image-2: la mitad exacta de cada precio
+#: por token (4/15 $ por millon en vez de 8/30) y del precio por imagen. Ver
+#: «modo economico» en motores/imagen_openai/imagen.py.
+DESCUENTO_LOTE = 0.5
+
+
+def coste_openai(usage, tamano, calidad, imagenes=1, lote=False):
     """Importe de una llamada de imagen, y de donde ha salido.
 
     El precio por imagen de la tabla cubre SOLO la imagen devuelta, que en este
@@ -175,9 +182,11 @@ def coste_openai(usage, tamano, calidad, imagenes=1):
     precios = tarifa_tokens()
     entrada = int(usage.get("input_tokens") or 0)
     salida = int(usage.get("output_tokens") or 0)
+    # pedida por la Batch API, todo a mitad: la tarifa por token y la de imagen
+    factor = DESCUENTO_LOTE if lote else 1.0
     if not (entrada or salida) or precios["salida"] is None:
         precio = tarifa_imagen(tamano, calidad)
-        return (None if precio is None else precio * int(imagenes),
+        return (None if precio is None else precio * int(imagenes) * factor,
                 {"via": "imagen", "motivo": "la API no ha devuelto tokens"
                  if not (entrada or salida) else "faltan tarifas por token"})
 
@@ -199,13 +208,14 @@ def coste_openai(usage, tamano, calidad, imagenes=1):
         else tarifa_texto
     if tarifa_img is None:
         precio = tarifa_imagen(tamano, calidad)
-        return (None if precio is None else precio * int(imagenes),
+        return (None if precio is None else precio * int(imagenes) * factor,
                 {"via": "imagen", "motivo": "faltan tarifas de entrada"})
 
     usd = (texto * tarifa_texto + imagen_tok * tarifa_img
-           + salida * precios["salida"])
+           + salida * precios["salida"]) * factor
     return round(usd, 6), {
         "via": "tokens",
+        **({"lote": True} if lote else {}),
         "entrada_texto": texto,
         "entrada_imagen": imagen_tok,
         "salida": salida,
@@ -589,13 +599,14 @@ def _anotar(proveedor, operacion, unidad=None, **campos):
 # ------------------------------------------------------------- reportadores
 
 def reportar_openai(usage, calidad, tamano, imagenes=1, operacion="imagen",
-                    unidad=None, detalle=None):
+                    unidad=None, detalle=None, lote=False):
     """Anota una llamada de imagen con el 'usage' que devolvio la API."""
     usage = usage if isinstance(usage, dict) else {}
     detalles = usage.get("input_tokens_details")
     cache = int((detalles or {}).get("cached_tokens") or 0) \
         if isinstance(detalles, dict) else 0
-    importe, procedencia = coste_openai(usage, tamano, calidad, imagenes)
+    importe, procedencia = coste_openai(usage, tamano, calidad, imagenes,
+                                        lote=lote)
     ficha = {"calidad": calidad, "tamano": tamano}
     # De donde sale el importe, guardado con el evento: sin esto no habria forma
     # de saber despues si un gasto viejo se tarifo por tokens o por imagen.
@@ -777,10 +788,14 @@ def _medir_imagen(original):
         meta = meta if isinstance(meta, dict) else {}
         calidad = kwargs.get("quality") or meta.get("quality") or "low"
         tamano = meta.get("tamano") or kwargs.get("tamano") or "apaisado"
+        lote = bool(meta.get("lote"))
         registro = reportar_openai(meta.get("usage"), calidad, tamano,
                                    detalle={"modelo": meta.get("modelo"),
                                             "refs": meta.get("refs"),
-                                            "segundos": meta.get("segundos")})
+                                            "segundos": meta.get("segundos"),
+                                            **({"lote": meta.get("lote_id")}
+                                               if lote else {})},
+                                   lote=lote)
         # Y EL IMPORTE DE VERDAD SE DEVUELVE, no solo se anota.
         #
         # El motor trae en `meta["coste"]` el precio de su TABLA POR IMAGEN

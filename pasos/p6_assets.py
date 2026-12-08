@@ -3212,7 +3212,7 @@ def _adoptar(nombre, p, firma=None, subcarpetas=("", "escenas", "storyboard", "r
 
 
 def _producir_imagen(nombre, prompt, referencias, destino, p, rehacer=False,
-                     tamano=None, prompt_seguro=None):
+                     tamano=None, prompt_seguro=None, economico=False):
     """Arte adoptado -> cache -> API. Devuelve como se resolvio y el coste.
 
     'rehacer' es el boton de "esta no me gusta": salta el arte adoptado y la
@@ -3265,8 +3265,13 @@ def _producir_imagen(nombre, prompt, referencias, destino, p, rehacer=False,
     sin_cita = False
     try:
         try:
+            # en modo economico va por la Batch API (mitad de precio); el
+            # reintento sin la cita de abajo, por la via normal: es un plano
+            # suelto y ya ha esperado su ronda
             png, meta = imagen.generar(prompt, referencias, quality=p["calidad"],
-                                       tamano=tamano)
+                                       tamano=tamano,
+                                       **({"economico": True} if economico
+                                          else {}))
         except RuntimeError as rechazo:
             if not _rechazo_de_seguridad(rechazo):
                 raise
@@ -3544,6 +3549,7 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
                      % recolocadas["movidas"], None)
     total = len(escenas)
     cadenas = _cuantas_cadenas(p, escenas)
+    economico = _modo_economico(unidades)
     orden = {escena["id"]: indice for indice, escena in enumerate(escenas)}
 
     # el candado protege lo que comparten las cadenas: el diccionario de
@@ -3780,7 +3786,8 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
                                         # solo si el filtro de seguridad
                                         # rechaza el de verdad
                                         prompt_seguro=_prompt_sin_narracion(
-                                            prompt, escena_final))
+                                            prompt, escena_final),
+                                        economico=economico)
                 # en la ficha, para que la pasada siguiente sepa si se le pide
                 # lo mismo aunque esta no llegue a sellarse
                 meta = dict(meta, peticion=peticion)
@@ -3823,6 +3830,14 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
     # otro. Asi «en fila» y «a la vez» dejan de ser dos caminos distintos con dos
     # ordenes distintos, y la unica diferencia entre ellos es el reloj.
     grupos = _cadenas_por_set(escenas, orden)
+    if economico:
+        # UNA CADENA POR SITIO, SIN TOPE. El tope (MAX_CADENAS) existe por el
+        # limite por minuto de la via normal, y la Batch API no lo tiene: aqui
+        # cuantas mas cadenas pidan a la vez, mas planos entran en cada ronda
+        # del lote y menos rondas hacen falta.
+        cadenas = len(grupos)
+        avisar(0.34, f"modo economico: {len(grupos)} cadenas de planos, "
+                     f"por rondas a mitad de precio")
     if cadenas <= 1:
         for grupo in grupos:
             una_cadena(grupo)
@@ -3836,6 +3851,33 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
         for tarea in [pool.submit(una_cadena, g) for g in grupos]:
             tarea.result()
     return estado["coste"]
+
+
+#: A partir de cuantos planos pedidos a mano una tanda va en modo economico.
+#: Un retoque suelto («regenerar con nota», «esta no me gusta») va siempre por
+#: la via rapida: quien lo pide esta mirando la pantalla, y esperar una ronda de
+#: lote por un plano ahorra dos centimos.
+MIN_PLANOS_ECONOMICO = 8
+
+
+def _modo_economico(unidades):
+    """Si esta tanda se pide por la Batch API (Configuracion > Imagenes).
+
+    Solo las tandas: la de todo el video (`unidades` None) o una de muchos
+    planos. Un ajuste ilegible deja la via rapida, que es la de siempre.
+    """
+    if unidades is not None and len(unidades) < MIN_PLANOS_ECONOMICO:
+        return False
+    try:
+        # con otro nombre: en este modulo `ajustes` es el dict de ajustes de
+        # una unidad, y herramientas/atributos_py los confundiria
+        try:
+            from . import ajustes as ajustes_estudio  # noqa: PLC0415
+        except ImportError:
+            import ajustes as ajustes_estudio  # noqa: PLC0415
+        return ajustes_estudio.modo_imagen() == "economico"
+    except Exception:                                           # noqa: BLE001
+        return False
 
 
 #: Tope de llamadas simultaneas a la API de imagen. No es una regla del montaje

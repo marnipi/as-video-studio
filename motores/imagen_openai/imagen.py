@@ -735,8 +735,259 @@ def _al_dia(destino, origen):
         return False
 
 
+# ---------------------------------------------------------------- modo economico
+#
+# LA MISMA IMAGEN A MITAD DE PRECIO, A CAMBIO DE ESPERAR. La Batch API de OpenAI
+# hace exactamente la misma llamada a /v1/images/edits --mismo modelo, mismo
+# prompt, mismas referencias-- y la cobra a la mitad (tarifa «Batch» de su tabla
+# de precios: 4/15 $ por millon en vez de 8/30). Lo que cambia es que no
+# contesta en el momento: se sube un fichero con las peticiones, se crea el lote
+# y se recoge cuando acaba. OpenAI promete menos de 24 h; medido el 08-12-2026
+# con cuatro planos reales, 2 minutos.
+#
+# POR QUE AQUI Y NO EN p6. Los planos van en CADENAS por sitio: cada uno lleva
+# de referencia el anterior de su sitio, asi que no se pueden mandar todos de
+# golpe. Pero las cadenas ya corren a la vez, una por hilo, y cada hilo llama a
+# `generar` como siempre. El recolector junta lo que piden a la vez, lo manda en
+# un solo lote y devuelve a cada uno su imagen: las RONDAS salen solas (el
+# primer plano de cada sitio, luego el segundo...) y p6 no tiene que saber nada
+# de lotes. Un video de 183 planos en 56 sitios son 9 rondas, las del sitio mas
+# largo.
+#
+# NUNCA SE QUEDA COLGADO. Lo que el lote no devuelva --un plano que el filtro de
+# seguridad rechaza, un lote que falla o que pasa de LOTE_PLAZO_S-- se pide por
+# la via normal, con sus reintentos y sus mensajes de siempre. Se paga a precio
+# normal, pero la tanda acaba.
+#
+# Y LO QUE NO SE PUEDE: cancelar el trabajo no corta un lote ya enviado. El hilo
+# que espera se entera al volver (la siguiente llamada a `avisar` lanza
+# Cancelado), o sea a los pocos minutos; lo que OpenAI ya estaba dibujando se
+# cobra igual.
+
+API_BASE = "https://api.openai.com/v1"
+#: Cuanto silencio hace falta para cerrar una ronda: en cuanto una cadena recibe
+#: su imagen escribe el fichero y pide la siguiente en menos de un segundo, asi
+#: que unos segundos sin peticiones nuevas quieren decir «ya estan todas».
+LOTE_SILENCIO_S = 8.0
+#: Y una ronda no espera mas que esto a que lleguen rezagadas.
+LOTE_JUNTAR_MAX_S = 45.0
+#: Cada cuanto se pregunta si el lote ha terminado.
+LOTE_SONDEO_S = 15.0
+#: Pasado este plazo se cancela el lote y lo que falte va por la via normal.
+LOTE_PLAZO_S = 3600.0
+#: El fichero de un lote admite 200 MB; las referencias van en base64 dentro de
+#: cada linea (unos 4 MB por plano), asi que una ronda grande se parte.
+LOTE_MAX_BYTES = 150 * 1024 * 1024
+LOTE_ESTADOS_FINALES = ("completed", "failed", "expired", "cancelled")
+
+
+class _Pedido:
+    """Una imagen esperando su lote."""
+
+    def __init__(self, prompt, referencias, quality, tamano):
+        self.prompt = prompt
+        self.referencias = list(referencias)
+        self.quality = quality
+        self.tamano = tamano
+        self.listo = threading.Event()
+        self.resultado = None          # (png, meta) si el lote la devolvio
+        self.motivo = ""               # por que no, si no la devolvio
+
+
+def _data_url(ruta):
+    tipo = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp"}.get(os.path.splitext(ruta)[1].lower(), "image/png")
+    with open(ruta, "rb") as fh:
+        return f"data:{tipo};base64," + base64.b64encode(fh.read()).decode()
+
+
+def _linea_de_lote(indice, pedido):
+    return json.dumps({
+        "custom_id": f"p{indice}", "method": "POST", "url": "/v1/images/edits",
+        "body": {"model": MODELO, "prompt": pedido.prompt,
+                 "images": [{"image_url": _data_url(r)} for r in pedido.referencias],
+                 "size": TAMANOS[pedido.tamano], "quality": pedido.quality,
+                 "n": 1}}) + "\n"
+
+
+def _cuenta_para_lote():
+    vivas = [c for c in _cuentas() if not c.sin_saldo and not c.clave_rechazada]
+    if not vivas:
+        # sin cuentas vivas, la via normal da el mensaje bueno (sin saldo o
+        # clave rechazada): no se repite aqui
+        raise RuntimeError("no hay ninguna cuenta de OpenAI disponible")
+    return vivas[0]
+
+
+def _correr_un_lote(pedidos):
+    """Sube, crea, espera y reparte UN lote. Lo que no vuelva queda sin resultado."""
+    cuenta = _cuenta_para_lote()
+    cabeceras = {"Authorization": f"Bearer {cuenta.clave}"}
+    cuerpo = "".join(_linea_de_lote(i, p) for i, p in enumerate(pedidos)).encode()
+    t0 = time.time()
+    r = requests.post(f"{API_BASE}/files", headers=cabeceras,
+                      data={"purpose": "batch"},
+                      files={"file": ("lote.jsonl", cuerpo, "application/jsonl")},
+                      timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f"subir el lote: HTTP {r.status_code}: {r.text[:200]}")
+    r = requests.post(f"{API_BASE}/batches", headers=cabeceras, timeout=60,
+                      json={"input_file_id": r.json()["id"],
+                            "endpoint": "/v1/images/edits",
+                            "completion_window": "24h"})
+    if r.status_code != 200:
+        raise RuntimeError(f"crear el lote: HTTP {r.status_code}: {r.text[:200]}")
+    lote = r.json()
+    print(f"[imagen] lote {lote['id']}: {len(pedidos)} planos a mitad de precio",
+          flush=True)
+    while lote.get("status") not in LOTE_ESTADOS_FINALES:
+        if time.time() - t0 > LOTE_PLAZO_S:
+            try:
+                requests.post(f"{API_BASE}/batches/{lote['id']}/cancel",
+                              headers=cabeceras, timeout=60)
+            except requests.RequestException:
+                pass
+            raise RuntimeError(f"el lote {lote['id']} pasa de "
+                               f"{LOTE_PLAZO_S / 60:.0f} minutos")
+        time.sleep(LOTE_SONDEO_S)
+        try:
+            r = requests.get(f"{API_BASE}/batches/{lote['id']}",
+                             headers=cabeceras, timeout=60)
+        except requests.RequestException:
+            continue                   # un corte de red no tira el lote
+        if r.status_code == 200:
+            lote = r.json()
+    segundos = round(time.time() - t0, 1)
+    if lote.get("status") != "completed" or not lote.get("output_file_id"):
+        raise RuntimeError(f"el lote {lote['id']} acabo en "
+                           f"'{lote.get('status')}': "
+                           f"{json.dumps(lote.get('errors'))[:200]}")
+    r = requests.get(f"{API_BASE}/files/{lote['output_file_id']}/content",
+                     headers=cabeceras, timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f"descargar el lote: HTTP {r.status_code}")
+    for linea in r.text.splitlines():
+        if not linea.strip():
+            continue
+        try:
+            salida = json.loads(linea)
+            pedido = pedidos[int(str(salida["custom_id"])[1:])]
+            respuesta = salida.get("response") or {}
+            datos = respuesta.get("body") or {}
+            if respuesta.get("status_code") != 200 or not datos.get("data"):
+                pedido.motivo = json.dumps(datos.get("error") or datos)[:200]
+                continue
+            png = base64.b64decode(datos["data"][0]["b64_json"])
+        except (ValueError, KeyError, IndexError, TypeError) as fallo:
+            print(f"[imagen] linea de lote ilegible: {fallo}", flush=True)
+            continue
+        _gasto["usd"] += PRECIO[pedido.quality] / 2
+        _gasto["llamadas"] += 1
+        pedido.resultado = (png, {
+            "segundos": segundos, "quality": pedido.quality,
+            "refs": len(pedido.referencias), "coste": PRECIO[pedido.quality] / 2,
+            "modelo": MODELO, "tamano": TAMANOS[pedido.tamano],
+            "usage": datos.get("usage") or {}, "lote": True,
+            "lote_id": lote["id"]})
+
+
+class _Recolector:
+    """Junta las peticiones que llegan a la vez y las manda en lotes."""
+
+    def __init__(self):
+        self._cola = []
+        self._cond = threading.Condition()
+        self._hilo = None
+
+    def pedir(self, pedido):
+        with self._cond:
+            self._cola.append(pedido)
+            if self._hilo is None or not self._hilo.is_alive():
+                self._hilo = threading.Thread(target=self._despachar,
+                                              name="lotes-imagen", daemon=True)
+                self._hilo.start()
+            self._cond.notify_all()
+        pedido.listo.wait()
+        return pedido
+
+    def _ronda(self):
+        """Espera a que haya peticiones y a que dejen de llegar. -> lista"""
+        with self._cond:
+            while not self._cola:
+                if not self._cond.wait(timeout=300) and not self._cola:
+                    # nadie pide nada: el hilo se va. Se suelta DENTRO del
+                    # candado, para que una peticion que llegue justo ahora vea
+                    # que no hay hilo y arranque otro en vez de esperar a uno
+                    # que ya se ha ido
+                    self._hilo = None
+                    return None
+            primero = time.monotonic()
+            cuantos = len(self._cola)
+            while time.monotonic() - primero < LOTE_JUNTAR_MAX_S:
+                self._cond.wait(timeout=LOTE_SILENCIO_S)
+                if len(self._cola) == cuantos:
+                    break              # silencio: ya estan todas
+                cuantos = len(self._cola)
+            ronda, self._cola = self._cola, []
+            return ronda
+
+    def _despachar(self):
+        while True:
+            ronda = self._ronda()
+            if ronda is None:
+                return
+            for trozo in _partir_por_tamano(ronda):
+                threading.Thread(target=self._resolver, args=(trozo,),
+                                 daemon=True).start()
+
+    @staticmethod
+    def _resolver(pedidos):
+        try:
+            _correr_un_lote(pedidos)
+        except Exception as fallo:                     # noqa: BLE001
+            # cualquier fallo del lote deja sus planos para la via normal
+            print(f"[imagen] el lote no ha servido ({fallo}); sus "
+                  f"{len(pedidos)} planos van por la via normal", flush=True)
+            for p in pedidos:
+                p.motivo = p.motivo or str(fallo)
+        finally:
+            for p in pedidos:
+                p.listo.set()
+
+
+def _partir_por_tamano(pedidos):
+    trozos, actual, bytes_actual = [], [], 0
+    for p in pedidos:
+        # base64 hincha un tercio; el texto del prompt es despreciable al lado
+        peso = sum(os.path.getsize(r) for r in p.referencias) * 4 // 3 + 64 * 1024
+        if actual and bytes_actual + peso > LOTE_MAX_BYTES:
+            trozos.append(actual)
+            actual, bytes_actual = [], 0
+        actual.append(p)
+        bytes_actual += peso
+    if actual:
+        trozos.append(actual)
+    return trozos
+
+
+_RECOLECTOR = _Recolector()
+
+
 def generar(prompt, referencias, *, quality="low", tamano="apaisado",
-            api_key=None, reintentos=6):
+            api_key=None, reintentos=6, economico=False):
+    # EL MODO ECONOMICO: la misma peticion por la Batch API, a mitad de precio
+    # (ver «modo economico» arriba). Si el lote no la devuelve, sigue por aqui
+    # abajo como una llamada normal: se paga entera pero no se pierde.
+    if economico and not api_key:
+        refs = list(referencias or [])
+        faltan = [r for r in refs if not os.path.exists(r)]
+        if not faltan and refs:
+            pedido = _RECOLECTOR.pedir(_Pedido(prompt, refs, quality, tamano))
+            if pedido.resultado is not None:
+                return pedido.resultado
+            print(f"[imagen] un plano no ha salido del lote "
+                  f"({pedido.motivo[:160]}); se pide por la via normal",
+                  flush=True)
     # SIN REFERENCIAS SE DIBUJA SOLO CON EL TEXTO, por /generations. Aqui habia
     # un ValueError: requests solo pone 'multipart/form-data' cuando `files` no
     # esta vacio, asi que una lista vacia mandada a /edits salia como formulario

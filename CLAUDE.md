@@ -304,6 +304,29 @@ El número de tokens vive en `pasos/ajustes.py:TOKENS_ENTRADA_POR_IMAGEN`. Si
 cambia cuántas referencias se adjuntan, se vuelve a medir con el campo
 `tokens.entrada` de las operaciones `imagen` de `coste_global.jsonl`.
 
+**El modo económico (Configuración > Imágenes) es la misma imagen a mitad de
+precio.** Va por la Batch API de OpenAI (`motores/imagen_openai/imagen.py`,
+«modo economico»): mismo modelo, mismo prompt, mismas referencias, tarifa Batch
+(la mitad de cada precio por token). Medido el 08-12-2026 con cuatro planos
+reales: 4,3 → 2,2 céntimos por imagen, el lote tardó 2 minutos. Lo que no se
+deduce del código:
+
+- **No se mandan todos los planos de golpe**: cada uno lleva de referencia el
+  anterior de su sitio. Las cadenas siguen llamando a `generar` como siempre y
+  el recolector del motor junta lo que piden a la vez: salen rondas solas, tantas
+  como planos tiene el sitio más largo (183 planos en 56 sitios = 9 rondas). Por
+  eso en económico `_generar_escenas` arranca UNA CADENA POR SITIO, sin el tope
+  `MAX_CADENAS`, que existe por el límite por minuto de la vía normal.
+- **A diferencia de la calidad, se lee al generar** (`ajustes.modo_imagen`): no
+  entra en ninguna firma, así que cambiarlo no deja nada obsoleto.
+- **Solo las tandas**: un retoque de menos de `MIN_PLANOS_ECONOMICO` planos va
+  por la vía rápida, y las hojas de personaje y las láminas también.
+- **Lo que el lote no devuelve se pide por la vía normal** (un plano rechazado,
+  un lote que falla o que pasa de `LOTE_PLAZO_S`): la tanda nunca se queda
+  colgada. Y cancelar no corta un lote ya enviado: el hilo se entera al volver.
+- **El coste se anota a mitad** (`coste.DESCUENTO_LOTE`) y el evento lleva el id
+  del lote en `detalle.lote`.
+
 **La calidad se elige en Configuración y es el punto de partida de los vídeos
 NUEVOS**: se escribe en el param `calidad` de `assets` al crear el proyecto y no
 se lee al generar. A propósito — `calidad` entra en la firma de cada imagen, así

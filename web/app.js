@@ -2312,6 +2312,7 @@ function pintarConfig() {
   caja.appendChild(bloquePruebaClaves());
   caja.appendChild(seccionOpenAI(ficha));
   caja.appendChild(seccionCalidadImagen());
+  caja.appendChild(seccionModoImagen());
   caja.appendChild(seccionProveedorVoz(ficha));
   caja.appendChild(seccionCartesia(ficha));
   caja.appendChild(seccionElevenLabs(ficha));
@@ -2366,6 +2367,67 @@ async function guardarProveedorVoz(proveedor) {
   }
   repintarClaves();
 }
+
+
+async function guardarModoImagen(modo) {
+  const vista = estadoConfig();
+  try {
+    const r = await pedir(API.ajustes(),
+                          { method: 'PUT', cuerpo: { modo_imagen: modo } });
+    vista.ajustes = { ...(vista.ajustes || {}), ajustes: r.ajustes, costes: r.costes };
+  } catch (e) {
+    toast(`no se ha podido cambiar: ${e.message}`, true);
+  }
+  repintarClaves();
+}
+
+
+/* CÓMO SE PIDEN LAS IMÁGENES: rápido o económico (Batch API de OpenAI).
+ *
+ * La MISMA imagen por las dos vías; la económica cuesta la mitad y tarda unos
+ * minutos por ronda. A diferencia de la calidad, se lee al generar: no entra
+ * en ninguna firma, así que cambiarlo no deja nada obsoleto. Los retoques
+ * sueltos van siempre por la vía rápida (ver p6_assets._modo_economico). */
+function seccionModoImagen() {
+  const datos = estadoConfig().ajustes;
+  const caja = h('section', { clase: 'bloque-config' },
+    h('div', { clase: 'fila' },
+      h('h3', {}, 'Imágenes — rápido o económico'),
+      h('span', { clase: 'crece' }),
+      datos ? pastillaEstado('ok', NOMBRE_MODO_IMAGEN[datos.ajustes.modo_imagen]
+        || datos.ajustes.modo_imagen) : null));
+  if (!datos) {
+    caja.appendChild(h('div', { clase: 'cargando' }, 'leyendo los ajustes...'));
+    return caja;
+  }
+  const elegido = datos.ajustes.modo_imagen || 'rapido';
+  Object.keys(NOMBRE_MODO_IMAGEN).forEach(clave => {
+    const puesto = clave === elegido;
+    caja.appendChild(h('button', {
+      clase: 'fila-calidad' + (puesto ? ' elegida' : ''),
+      disabled: puesto,
+      title: puesto ? 'es el que está puesto'
+        : `las próximas tandas de imágenes irán en modo ${NOMBRE_MODO_IMAGEN[clave].toLowerCase()}`,
+      onclick: () => guardarModoImagen(clave),
+    },
+      h('span', { clase: 'nombre' }, NOMBRE_MODO_IMAGEN[clave]),
+      h('span', { clase: 'meta desglose' }, DETALLE_MODO_IMAGEN[clave])));
+  });
+  caja.appendChild(h('div', { clase: 'meta' },
+    'Es la misma imagen por las dos vías: el mismo modelo, el mismo texto y las '
+    + 'mismas referencias. En económico la tanda va por rondas (el primer plano '
+    + 'de cada sitio, luego el segundo…), unos minutos cada una. Los retoques '
+    + 'sueltos van siempre por la vía rápida, y si una ronda falla, sus planos '
+    + 'se terminan por la rápida. Vale para lo siguiente que generes: no cambia '
+    + 'ninguna imagen ya hecha.'));
+  return caja;
+}
+
+const NOMBRE_MODO_IMAGEN = { rapido: 'Rápido', economico: 'Económico' };
+const DETALLE_MODO_IMAGEN = {
+  rapido: 'cada imagen al momento · precio normal',
+  economico: 'por rondas de unos minutos · mitad de precio',
+};
 
 
 /* QUIÉN PONE LA VOZ: Cartesia o ElevenLabs.

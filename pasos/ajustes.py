@@ -65,9 +65,20 @@ TOKENS_ENTRADA_POR_IMAGEN = 5114
 #: con el de la voz que tenga elegida (ver `p4_voz`, «proveedores»).
 PROVEEDORES_VOZ = ("cartesia", "elevenlabs")
 
+#: COMO SE PIDEN LAS IMAGENES DE UNA TANDA. «rapido» es la llamada de siempre;
+#: «economico» manda la tanda por la Batch API de OpenAI: la MISMA imagen a
+#: mitad de precio, a cambio de esperar unos minutos por ronda (ver «modo
+#: economico» en motores/imagen_openai/imagen.py).
+#:
+#: A DIFERENCIA DE LA CALIDAD, ESTO SI SE LEE AL GENERAR, y es seguro: no entra
+#: en ninguna firma -- la imagen pedida es la misma por las dos vias--, asi que
+#: cambiarlo no deja nada obsoleto. Solo decide cuanto se paga lo proximo.
+MODOS_IMAGEN = ("rapido", "economico")
+
 POR_DEFECTO = {
     "calidad_imagen": "low",
     "proveedor_voz": "cartesia",
+    "modo_imagen": "rapido",
     # Si ya se ha pasado por la guia de inicio (las tarjetas que piden las
     # claves al entrar por primera vez). Vive aqui y no en el navegador
     # porque es de la instalacion, no de la pantalla: desde el movil no hay
@@ -87,6 +98,8 @@ def leer():
         salida["calidad_imagen"] = POR_DEFECTO["calidad_imagen"]
     if salida.get("proveedor_voz") not in PROVEEDORES_VOZ:
         salida["proveedor_voz"] = POR_DEFECTO["proveedor_voz"]
+    if salida.get("modo_imagen") not in MODOS_IMAGEN:
+        salida["modo_imagen"] = POR_DEFECTO["modo_imagen"]
     salida["onboarding_visto"] = bool(salida.get("onboarding_visto"))
     return salida
 
@@ -109,6 +122,9 @@ def guardar(cambios):
         if clave == "proveedor_voz" and valor not in PROVEEDORES_VOZ:
             raise ValueError(
                 f"proveedor de voz {valor!r}: solo {', '.join(PROVEEDORES_VOZ)}")
+        if clave == "modo_imagen" and valor not in MODOS_IMAGEN:
+            raise ValueError(
+                f"modo de imagen {valor!r}: solo {', '.join(MODOS_IMAGEN)}")
         if clave == "onboarding_visto" and not isinstance(valor, bool):
             raise ValueError("onboarding_visto es verdadero o falso")
         actual[clave] = valor
@@ -124,6 +140,11 @@ def calidad_imagen():
 def proveedor_voz():
     """Quien locuta los videos nuevos y de quien es el catalogo de voces."""
     return leer()["proveedor_voz"]
+
+
+def modo_imagen():
+    """Si las tandas de imagenes van por la via rapida o por la Batch API."""
+    return leer()["modo_imagen"]
 
 
 def coste_por_imagen(calidad, tamano=TAMANO):
