@@ -103,8 +103,8 @@ def main():
               f"el CLI escribe el enlace y se queda esperando ({tardado:.1f}s)")
         ok(tardado < login_cli.ESPERA_ENLACE_S,
            f"y tarda mucho menos que el techo ({login_cli.ESPERA_ENLACE_S}s)")
-        ok(intento["enlace"].startswith("https://claude.com/"),
-           f"el enlace es de claude.com: {intento['enlace'][:60]}…")
+        ok(intento["enlace"].startswith(("https://claude.com/", "https://claude.ai/")),
+           f"el enlace es de claude.com o claude.ai: {intento['enlace'][:60]}…")
         ok("code_challenge" in intento["enlace"],
            "y lleva dentro el reto PKCE de ESTE intento, que es justo por lo "
            "que no se puede guardar ni reutilizar")
