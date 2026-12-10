@@ -22,6 +22,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -667,10 +668,16 @@ def normalizar(ruta, cache_dir, lado_max=1024):
     # que manda a buscar un fichero corrupto en el disco -- y en el disco no hay
     # ninguno, porque para cuando alguien va a mirarlo ya se termino de escribir.
     # Visto el 25-08 tumbando una tanda en el plano 89 de 93, con las 88
-    # anteriores ya pagadas. El temporal lleva el pid y el hilo dentro para que
-    # dos escritores simultaneos tampoco se pisen entre ellos.
-    temporal = "%s.%d.%d.tmp" % (destino, os.getpid(),
-                                 threading.get_ident() & 0xffff)
+    # anteriores ya pagadas. El temporal lleva un nombre UNICO para que dos
+    # escritores simultaneos tampoco se pisen entre ellos.
+    #
+    # Llevaba el pid y `threading.get_ident() & 0xffff`, y eso NO es unico: en
+    # Linux el ident es la direccion de la pila del hilo, todas con los mismos
+    # 16 bits de abajo, asi que todos los hilos escribian el MISMO temporal.
+    # Con 4 cadenas casi no pasaba; con las 57 del modo economico tumbo una
+    # tanda el 09-12-2026: «No such file or directory: ...png.673667.59072.tmp
+    # -> ...png» (el primero lo habia movido y el segundo ya no lo encontraba).
+    temporal = "%s.%d.%s.tmp" % (destino, os.getpid(), uuid.uuid4().hex[:12])
     img.save(temporal, "PNG")
     return _sustituir(temporal, destino, ruta)
 
@@ -717,6 +724,12 @@ def _sustituir(temporal, destino, origen):
             fallo = choque
             if espera:
                 time.sleep(espera)
+        except FileNotFoundError as choque:
+            # el temporal ya no esta: otro escritor lo ha movido (ver el nombre
+            # del temporal en `normalizar`). Si el destino esta al dia, es el
+            # mismo fichero byte a byte y vale; si no, insistir no lo arregla
+            fallo = choque
+            break
     if _al_dia(destino, origen):
         try:
             os.remove(temporal)
@@ -858,6 +871,7 @@ def _correr_un_lote(pedidos):
         if r.status_code == 200:
             lote = r.json()
     segundos = round(time.time() - t0, 1)
+    _leer_errores_de_lote(lote, pedidos, cabeceras, cuenta)
     if lote.get("status") != "completed" or not lote.get("output_file_id"):
         raise RuntimeError(f"el lote {lote['id']} acabo en "
                            f"'{lote.get('status')}': "
@@ -889,6 +903,43 @@ def _correr_un_lote(pedidos):
             "modelo": MODELO, "tamano": TAMANOS[pedido.tamano],
             "usage": datos.get("usage") or {}, "lote": True,
             "lote_id": lote["id"]})
+
+
+def _leer_errores_de_lote(lote, pedidos, cabeceras, cuenta):
+    """Los planos que el lote rechazo, con SU motivo.
+
+    Los rechazados no vienen en el fichero de salida sino en otro
+    (`error_file_id`). Sin leerlo, el registro decia «no ha salido del lote ()»
+    sin motivo. Y si el motivo es que no queda credito, la cuenta se aparta:
+    asi la via normal no paga un intento mas y da el aviso de recargar
+    (`SinSaldo`) en vez de cualquier otro error. Visto el 09-12-2026: una
+    ronda de 14 planos con 4 rechazados al acabarse el saldo.
+    """
+    if not lote.get("error_file_id"):
+        return
+    try:
+        r = requests.get(f"{API_BASE}/files/{lote['error_file_id']}/content",
+                         headers=cabeceras, timeout=300)
+    except requests.RequestException:
+        return
+    if r.status_code != 200:
+        return
+    for linea in r.text.splitlines():
+        try:
+            salida = json.loads(linea)
+            pedido = pedidos[int(str(salida["custom_id"])[1:])]
+        except (ValueError, KeyError, IndexError, TypeError):
+            continue
+        cuerpo = ((salida.get("response") or {}).get("body") or {})
+        error = cuerpo.get("error") or salida.get("error") or {}
+        if not isinstance(error, dict):
+            error = {"message": str(error)}
+        pedido.motivo = (f"{error.get('code') or error.get('type') or ''}: "
+                         f"{error.get('message') or ''}")[:300]
+        texto = json.dumps(error).lower()
+        if ("insufficient_quota" in texto or "billing" in texto
+                or "exceeded your current quota" in texto):
+            cuenta.sin_saldo = True
 
 
 class _Recolector:

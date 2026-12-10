@@ -74,9 +74,12 @@ class OpenAIFalso:
     como acaba el lote ('completed' o 'failed').
     """
 
-    def __init__(self, rechazar=(), estado_final="completed"):
+    def __init__(self, rechazar=(), estado_final="completed", sin_credito=()):
         self.rechazar = set(rechazar)
         self.estado_final = estado_final
+        # como lo hace OpenAI de verdad: los rechazados NO van en la salida,
+        # van en el fichero de errores (error_file_id)
+        self.sin_credito = set(sin_credito)
         self.lotes = []            # lineas de cada lote creado
         self.normales = []         # prompts pedidos por la via normal
         self.ficheros = {}
@@ -109,12 +112,26 @@ class OpenAIFalso:
                     return Respuesta(200, {"id": f"batch_{n}", "status": self.estado_final,
                                            "errors": {"data": [{"message": "roto"}]}})
                 return Respuesta(200, {"id": f"batch_{n}", "status": "completed",
-                                       "output_file_id": f"out-{n}"})
+                                       "output_file_id": f"out-{n}",
+                                       **({"error_file_id": f"err-{n}"}
+                                          if self.sin_credito else {})})
+            if "/files/err-" in url:
+                n = int(url.split("/files/err-")[1].split("/")[0])
+                errores = [{"custom_id": l["custom_id"], "response": {
+                    "status_code": 429, "body": {"error": {
+                        "code": "insufficient_quota",
+                        "message": "You exceeded your current quota"}}}}
+                    for l in self.lotes[n - 1]
+                    if l["body"]["prompt"] in self.sin_credito]
+                return Respuesta(200, texto="\n".join(__import__("json").dumps(e)
+                                                       for e in errores))
             if "/files/out-" in url:
                 n = int(url.split("/files/out-")[1].split("/")[0])
                 salida = []
                 for linea in self.lotes[n - 1]:
                     prompt = linea["body"]["prompt"]
+                    if prompt in self.sin_credito:
+                        continue           # va en el fichero de errores
                     if prompt in self.rechazar:
                         cuerpo = {"error": {"message": "rejected by the safety system"}}
                         salida.append({"custom_id": linea["custom_id"],
@@ -202,6 +219,29 @@ try:
     comprobar("y los dos salen", sorted(v[0] for v in salidas.values())
               == [b"normal:x1", b"normal:x2"])
 
+    print("sin credito a media ronda: el motivo se lee y la tanda para con el aviso")
+    falso = OpenAIFalso(sin_credito={"sin saldo"})
+    montar(falso)
+    resultados = {}
+
+    def uno_sin_saldo(prompt):
+        try:
+            resultados[prompt] = imagen.generar(prompt, [ref], economico=True)[0]
+        except imagen.SinSaldo as aviso:
+            resultados[prompt] = aviso
+    hilos = [threading.Thread(target=uno_sin_saldo, args=(p,))
+             for p in ("con saldo", "sin saldo")]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join(timeout=30)
+    igual("el que salio, sale", resultados.get("con saldo"), b"lote:con saldo")
+    comprobar("el rechazado por credito da SinSaldo (el aviso de recargar)",
+              isinstance(resultados.get("sin saldo"), imagen.SinSaldo),
+              resultados.get("sin saldo"))
+    igual("y no se paga otro intento por la via normal", falso.normales, [])
+    cuenta_falsa.sin_saldo = False
+
     print("sin referencias no hay lote: va por /generations como siempre")
     llamadas = []
     imagen.requests.post = lambda url, **kw: (llamadas.append(url), Respuesta(
@@ -219,6 +259,35 @@ try:
     igual("sin perder ninguno", sum(len(t) for t in trozos), 5)
 
     imagen.requests.post, imagen.requests.get = requests_real
+
+    print("muchos hilos preparando a la vez la MISMA referencia")
+    from PIL import Image
+    origen = os.path.join(TEMPORAL, "hoja.png")
+    Image.new("L", (1400, 900), 128).save(origen)
+    cache = os.path.join(TEMPORAL, "_refs")
+    errores, rutas = [], []
+
+    def normalizar_uno():
+        try:
+            rutas.append(imagen.normalizar(origen, cache))
+        except Exception as fallo:              # noqa: BLE001
+            errores.append(repr(fallo))
+    for _ in range(5):                          # varias tandas, por si acaso
+        for f in os.listdir(cache) if os.path.isdir(cache) else []:
+            os.remove(os.path.join(cache, f))
+        hilos = [threading.Thread(target=normalizar_uno) for _ in range(40)]
+        for h in hilos:
+            h.start()
+        for h in hilos:
+            h.join()
+    igual("ningun hilo falla (antes: No such file or directory ... .tmp)",
+          errores[:3], [])
+    igual("todos devuelven el mismo fichero", len(set(rutas)), 1)
+    comprobar("que se puede abrir y esta en RGBA",
+              Image.open(rutas[0]).mode == "RGBA" if rutas else False)
+    comprobar("y no quedan temporales sueltos",
+              not [f for f in os.listdir(cache) if f.endswith(".tmp")],
+              os.listdir(cache))
 
     print("el coste por lote es la mitad")
     normal, _ = COSTE.coste_openai(USO, "1536x1024", "low")
