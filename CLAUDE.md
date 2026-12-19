@@ -275,6 +275,28 @@ tanda de fallos. Lo que hay que saber para no deshacerlo:
 
 ---
 
+## Las escenas animadas (diciembre de 2026)
+
+El botón «Animar» de la pantalla de Imágenes mueve una escena al montar
+(`pasos/animacion.py`): profundidad, más polvo, lluvia, niebla o fuego, y un
+relámpago aparte. Todo en el procesador de la máquina, sin ninguna API: 0 €.
+Lo que no se deduce del código:
+
+- **Lo elegido vive en los params del RENDER, por unidad**
+  (`unidades["escena:S010"].animacion`): solo queda obsoleto el clip de esa
+  escena. Quitarla borra la unidad entera; una unidad vacía ya movería la firma.
+- **Se anima la imagen ENTERA y en su sitio.** La cámara, las cartelas y los
+  subtítulos van encima y no se enteran; por eso no se recorta nada y el fondo
+  lejano no se mueve.
+- **La transición entre cerca y lejos es ancha a propósito.** Estrecha, parte las
+  caras u ondula lo recto que haya junto al personaje.
+- **El modelo de profundidad (99 MB) se baja la primera vez** a `cache/modelos`,
+  que `asvs actualizar` no toca, con la versión y la huella fijas.
+- **Si una escena no se puede animar sale quieta, se dice y queda pendiente**: el
+  montaje no se cae por eso.
+
+---
+
 ## Las medidas que hay, para no volver a medirlas
 
 **El render** (`pasos/medir_render.py --reparto`), en 8 vCPU:

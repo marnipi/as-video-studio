@@ -32,6 +32,8 @@ Reglas que valen para toda la API y no se repiten en cada fila:
 | `GET` | `/api/proyectos/{pid}` | Estado del proyecto: los ocho pasos, sus params, versiones y trabajos. |
 | `PUT` | `/api/proyectos/{pid}` | Cambia el nombre VISIBLE del proyecto. -> la ficha. |
 | `POST` | `/api/proyectos/{pid}/duplicar` | Copia un proyecto entero con lo que tiene puesto HOY. -> el nuevo. |
+| `PUT` | `/api/proyectos/{pid}/escenas/{sid}/animacion` | Anima una escena al montar el video, o deja de animarla (sin 'efecto'). |
+| `POST` | `/api/proyectos/{pid}/escenas/{sid}/animacion/muestra` | Unos segundos de la escena animada, para verla antes de decidir. |
 | `POST` | `/api/proyectos/{pid}/escenas/{sid}/vale` | «Este dibujo me vale para lo que dice ahora». -> {ok} |
 | `POST` | `/api/proyectos/{pid}/feedback` | Feedback general o sobre una unidad; rehace SOLO lo que apunta. |
 | `POST` | `/api/proyectos/{pid}/presets-canal/{preset_id}/aplicar` | Copia los valores del preset a los params de los pasos que toque. |
@@ -106,7 +108,7 @@ Reglas que valen para toda la API y no se repiten en cada fila:
 | `POST` | `/api/proyectos/{pid}/voz/describir` | Describe como quieres que suene y devuelve voz y mandos propuestos. |
 | `POST` | `/api/proyectos/{pid}/voz/previsualizar` | Sintetiza unos segundos con estos mandos de voz para escucharlos. |
 | `POST` | `/api/proyectos/{pid}/voz/secciones/{seccion_id}/regrabar` | Regraba una seccion de la toma, con microcambio si se pide. |
-| `GET` | `/api/voces` | Catalogo de voces de Cartesia, sin atarlo a ningun proyecto. |
+| `GET` | `/api/voces` | Catalogo de voces, sin atarlo a ningun proyecto. |
 
 ## Catálogo, escenarios y piezas
 
@@ -261,4 +263,4 @@ Reglas que valen para toda la API y no se repiten en cada fila:
 
 ---
 
-**147 endpoints.** Escrito por `generar_api.py` desde `app.py`.
+**149 endpoints.** Escrito por `generar_api.py` desde `app.py`.

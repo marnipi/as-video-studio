@@ -47,6 +47,7 @@ import websocket
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import animacion  # noqa: E402
 import cartelas  # noqa: E402
 import estadisticas  # noqa: E402
 import medios  # noqa: E402
@@ -259,9 +260,8 @@ class Navegador:
         """Pone la pagina en el instante t y espera a que quede pintada.
 
         `Promise.resolve(...)` porque `pintar` PUEDE devolver una promesa. Hoy
-        devuelve un 1 pelado en todos los planos --la pagina no cambia ninguna
-        imagen a mitad de plano: un plano es UNA imagen
-        (24-08-2026)-- y aun asi se envuelve: envolver vale para los dos casos y
+        devuelve un 1 pelado en todos los planos --el dibujo de una escena
+        animada se cambia ANTES, con `cambiar_fondo`-- y aun asi se envuelve: envolver vale para los dos casos y
         preguntarle a la pagina de que clase es su respuesta es como se acaba
         con dos caminos y uno de los dos viejo.
         """
@@ -275,6 +275,18 @@ class Navegador:
             # sin ventana visible el navegador puede no servir rAF; el propio
             # captureScreenshot fuerza un frame, asi que se sigue sin esperar
             self.rAF = False
+
+    def cambiar_fondo(self, ruta, vuelta):
+        """Pone otro dibujo debajo de la camara y espera a que este cargado.
+
+        `vuelta` va en la direccion porque el fichero es siempre el mismo: sin
+        ella el navegador ensenaria el que ya tiene en memoria.
+        """
+        puesto = self.evaluar(
+            f"ponerFondo({json.dumps(_url_local(ruta) + f'?v={vuelta}')})",
+            esperar=True)
+        if puesto != 1:
+            raise RuntimeError(f"el navegador no ha cargado el fotograma {ruta}")
 
     def capturar(self, destino):
         datos = self.llamar("Page.captureScreenshot", format="png",
@@ -352,10 +364,10 @@ html,body{margin:0;padding:0;background:#0b0c09;overflow:hidden}
 // dos imagenes como TEXTURAS y de un div no se saca una textura.
 const MOV = __MOV__, W = __W__, H = __H__, HW = __HW__, HH = __HH__;
 const DUR = __DUR__, FPS = __FPS__;
-// AQUI VIVIA `FOTOGRAMAS`, la tira de imagenes de un plano de metraje grabado.
-// Se retiro entera con la pool de clips: todos los planos son una imagen quieta,
-// asi que el render vuelve a saber de una sola cosa -- una imagen y una ventana
-// que se mueve por encima.
+// Un plano es UNA imagen y una ventana que se mueve por encima. La excepcion son
+// las escenas que se ha pedido ANIMAR (pasos/animacion.py): ahi el dibujo cambia
+// en cada fotograma, y quien lo cambia es quien captura, llamando a ponerFondo
+// antes de pintar. La ventana, la cartela y el subtitulo ni se enteran.
 const camara = document.getElementById('camara');
 const fondo = document.getElementById('fondo');
 const svg = document.querySelector('#capa svg');
@@ -367,6 +379,10 @@ if (svg && svg.pauseAnimations) svg.pauseAnimations();
 if (svgFijo && svgFijo.pauseAnimations) svgFijo.pauseAnimations();
 
 function suavizar(u){ return u*u*(3-2*u); }
+
+// Cambia el dibujo y no acaba hasta tenerlo descodificado: sin esperar, la
+// captura sale con el de antes o con el hueco en negro.
+function ponerFondo(url){ fondo.src = url; return fondo.decode().then(() => 1); }
 
 // La ventana que da el motor de movimiento es cuadrada en normalizado; el video
 // es 16:9, asi que se respeta el ancho y se recorta el alto sobre el mismo
@@ -989,8 +1005,24 @@ def renderizar_plano(tarea, navegador=None):
                         os.path.join(carpeta, "escena.html"),
                         capa_fija=tarea.get("capa_fija") or "", fps=fps)
 
+    # LA ESCENA ANIMADA, si se ha pedido (pasos/animacion.py). Si no se puede
+    # preparar, el plano sale quieto --que es como salia-- y se cuenta en la
+    # ficha, para que el paso lo diga y no lo de por hecho.
+    animador, sin_animar = None, ""
+    if tarea.get("animacion"):
+        try:
+            animador = animacion.Animador(
+                tarea["hyper"], tarea["animacion"], total / float(fps),
+                semilla=sid, hilos=tarea.get("hilos_animacion") or 1)
+        except Exception as fallo:                             # noqa: BLE001
+            sin_animar = str(fallo)[:300] or fallo.__class__.__name__
+    fondo = os.path.join(carpeta, "fondo.jpg")
+
     navegador.abrir(pagina)
     for numero in range(total):
+        if animador:
+            animacion.guardar_jpg(animador.fotograma(numero / float(fps)), fondo)
+            navegador.cambiar_fondo(fondo, numero)
         navegador.pintar(numero / float(fps))
         navegador.capturar(os.path.join(carpeta, f"f{numero + 1:05d}.png"))
     # El ultimo fotograma se guarda ANTES de la transicion: es el que mira el
@@ -1026,6 +1058,8 @@ def renderizar_plano(tarea, navegador=None):
     if not tarea.get("conservar_frames"):
         shutil.rmtree(carpeta, ignore_errors=True)
     return {"id": sid, "frames": total,
+            **({"sin_animar": sin_animar} if sin_animar else {}),
+            **({"animacion": tarea["animacion"]} if animador else {}),
             "duracion": round(total / float(fps), 3),
             "transicion": corte.get("tipo") or "corte",
             "ranura": corte.get("ranura") or "corte",
@@ -1364,6 +1398,7 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
             "previo": escenas[indice - 1]["id"] if indice else None,
             "corte": {k: v for k, v in (cortes.get(sid) or {}).items()},
             "pagina_trans": pagina_trans,
+            "animacion": animacion.de_params(params, sid),
             "conservar_frames": bool(p["conservar_frames"])})
 
     # QUIEN TIENE QUE ESPERAR A QUIEN. La transicion de un plano se cuece sobre
@@ -1383,9 +1418,25 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
                 and not os.path.exists(tarea["anterior"])):
             tarea["anterior"] = None
 
+    # LAS ESCENAS ANIMADAS necesitan saber que esta cerca y que lejos, y eso se
+    # mira UNA vez por dibujo, antes de repartir: dentro de los lotes cada
+    # proceso cargaria su copia del modelo. Si falla --la primera vez hay que
+    # bajarlo-- el montaje sigue, y esos planos salen quietos y se dicen.
+    animadas = [t for t in tareas if t["animacion"]]
+    if animadas:
+        avisar(0.01, f"preparando {len(animadas)} escena(s) animada(s)")
+        try:
+            animacion.lanzar({"profundidad": [t["hyper"] for t in animadas]},
+                             trabajo)
+        except Exception as fallo:                             # noqa: BLE001
+            print(f"[render] sin profundidad para animar: {fallo}", flush=True)
+
+    sin_animar = {}
     if tareas:
         lotes = _repartir_lotes(tareas, _cuantos_lotes(p, len(tareas)))
-        if len(lotes) <= 1:
+        for tarea in animadas:
+            tarea["hilos_animacion"] = max(1, (os.cpu_count() or 1) // len(lotes))
+        if len(lotes) <= 1 and not animadas:
             # UN SOLO PLANO (o el modo en fila): no hace falta sacar un proceso
             # para lanzar un navegador. Es el mismo cuerpo, corriendo aqui.
             avisar(0.05, f"{len(tareas)} plano(s), en fila")
@@ -1398,6 +1449,8 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
             resultados[f"escena:{sid}"] = dict(
                 ficha, clip=os.path.relpath(
                     os.path.join(dir_clips, f"{sid}.mp4"), trabajo))
+        sin_animar = {sid: f["sin_animar"] for sid, f in fichas.items()
+                      if f.get("sin_animar")}
         faltan = [t["id"] for t in tareas if t["id"] not in fichas]
         if faltan:
             raise RuntimeError(f"no se renderizaron {len(faltan)} plano(s): "
@@ -1470,8 +1523,18 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
         rehechas = dict(resultados)
     else:
         rehechas = {uid: ficha for uid, ficha in resultados.items() if uid in pedidas}
+    # Una escena que tenia que animarse y ha salido quieta NO se da por hecha:
+    # se queda pendiente, y volver a montar la rehace sola.
+    for sid in sin_animar:
+        rehechas.pop(f"escena:{sid}", None)
 
     avisos = []
+    if sin_animar:
+        avisos.append(
+            f"{len(sin_animar)} escena(s) han salido quietas porque no se han "
+            f"podido animar ({', '.join(list(sin_animar)[:6])}): "
+            f"{next(iter(sin_animar.values()))}. Vuelve a montar el vídeo para "
+            f"intentarlo otra vez: solo se rehacen ésas.")
     if arrastrados:
         avisos.append(
             f"{len(arrastrados)} clip(s) se han rehecho sin pedirlos "

@@ -14,6 +14,11 @@ python-multipart==0.0.32
 
 pillow==12.3.0
 numpy==2.5.2
+# Animar escenas (pasos/animacion.py): OpenCV mueve y pinta los fotogramas y
+# onnxruntime corre el modelo de profundidad, todo en el procesador. Se cargan
+# solo al animar.
+opencv-python-headless==5.1.0.95
+onnxruntime==1.32.0
 
 requests==2.34.2
 # Solo por el camino de la voz por websocket (pasos/p4_voz), pero sin el ese

@@ -1345,7 +1345,8 @@ async function abrirProyecto(pid) {
      crear), y la cola de imágenes de ese vídeo se quedaba esperando un final
      que ya no iba a oír nadie. Las colas son de cada vídeo (ver COLAS) y aquí
      no se vacían. */
-  const deLaPantalla = [CLAVE_VIDEO_LIGHT, CLAVE_LIGHT, CLAVE_VOZ_LIGHT];
+  const deLaPantalla = [CLAVE_VIDEO_LIGHT, CLAVE_LIGHT, CLAVE_VOZ_LIGHT,
+    CLAVE_ANIMA_LIGHT];
   Object.keys(APP.seguimientos).filter(p => !deLaPantalla.includes(p))
     .forEach(soltarSeguimiento);
   APP.trabajos = Object.fromEntries(Object.entries(APP.trabajos)
@@ -4135,6 +4136,7 @@ const NOMBRES_FUERA_DEL_GRAFO = {
   // salen en el faro de la barra mientras se graba, y decían 'video_light'.
   video_light: 'El vídeo',
   voz_light: 'La voz',
+  animacion_light: 'La escena animada',
 };
 
 function nombrePasoCLI(id) {
@@ -4944,6 +4946,7 @@ const CLAVE_LIGHT = 'preset_light';
 // generar y una escucha de doce segundos borraria la barra de una
 // generacion de nueve minutos.
 const CLAVE_VOZ_LIGHT = 'voz_light';
+const CLAVE_ANIMA_LIGHT = 'animacion_light';
 
 APP.light = {
   vista: 'galeria',
@@ -8192,7 +8195,13 @@ function vistaPreviaLight() {
      del dibujo o del texto de encima. */
   marco.classList.add(formatoDelVideo());
   const fondo = e.imagen;
-  if (fondo) {
+  const muestra = muestraDeAnimacion(e);
+  if (muestra) {
+    marco.appendChild(h('video', {
+      src: muestra, autoplay: true, loop: true, muted: true, playsinline: true,
+      'aria-label': `${e.id}, animada`,
+    }));
+  } else if (fondo) {
     marco.appendChild(h('img', {
       // en miniatura ancha: se ve igual en pantalla y entra en la caché que
       // ya ha llenado el prebuffer, así que la flecha derecha es instantánea
@@ -8258,6 +8267,8 @@ function vistaPreviaLight() {
    * `subtitulo_texto`, `subtitulo_tam`... en `pasos/repaso.py`). */
 
   if (e.obsoleta) caja.appendChild(avisoImagenObsoleta(e));
+  const animar = cuadroAnimarEscena(e);
+  if (animar) caja.appendChild(animar);
   caja.appendChild(cuadroFeedbackEscena(e));
 
   /* LA LISTA ENTERA DE NOTAS, LA MISMA QUE EN EL VIDEO.
@@ -8298,6 +8309,7 @@ function vistaPreviaLight() {
   /* «APLICAR» TAMBIEN AQUI, pero haciendo lo de aqui: encolar todas las notas
      de esta pantalla. Cada tarjeta tiene ademas el suyo para ir una a una. */
   const ultima = () => mandos.children[mandos.children.length - 1] || null;
+  mandos.insertBefore(botonAnimarEscena(e), ultima());
   const aplicar = botonAplicarRepaso();
   if (aplicar) mandos.insertBefore(aplicar, ultima());
   const montar = botonRenderizarLight();
@@ -8315,6 +8327,201 @@ function vistaPreviaLight() {
 function esTactil() {
   try { return window.matchMedia('(pointer: coarse)').matches; }
   catch (e) { return false; }
+}
+
+
+/* ------------------------------------------------------- animar la escena
+ *
+ * SE ANIMA LA QUE SE ELIGE y las demás se quedan como están. No redibuja nada
+ * ni cuesta dinero: lo hace el propio estudio al montar el vídeo, y por eso
+ * guardar aquí solo deja pendiente el clip de ESTA escena
+ * (`pasos/animacion.py`).
+ *
+ * Lo elegido y sin guardar vive en ANIMA, por vídeo y escena: abrir el panel no
+ * escribe nada en el proyecto. */
+const ANIMA = {
+  abierta: '',       // la escena con el panel desplegado
+  borrador: {},      // lo elegido y sin guardar
+  muestra: {},       // la muestra hecha, y con qué se hizo
+  haciendo: '',      // la escena cuya muestra se está preparando
+  guardando: false,
+};
+
+const EFECTOS_ANIMA = [
+  ['profundidad', 'Solo profundidad', 'lo cercano se mueve más que el fondo, sin nada encima'],
+  ['polvo', 'Polvo', 'motas flotando en la luz: interiores, recuerdos, calma'],
+  ['lluvia', 'Lluvia', 'para escenas de exterior'],
+  ['niebla', 'Niebla', 'bancos que pasan por el fondo'],
+  ['fuego', 'Fuego', 'la luz tiembla y suben pavesas; si hay llamas dibujadas, se mueven'],
+];
+const FUERZAS_ANIMA = [
+  ['suave', 'Suave', 'se nota sin llamar la atención'],
+  ['intensa', 'Intensa', 'más movimiento y más efecto'],
+];
+
+function claveAnima(escena) { return `${videoAbierto().pid}/${escena.id}`; }
+
+function animacionElegida(escena) {
+  return ANIMA.borrador[claveAnima(escena)] || escena.animacion
+    || { efecto: 'profundidad', intensidad: 'suave', relampago: false };
+}
+
+/* La muestra se enseña en el cuadro SOLO mientras corresponda a lo elegido y a
+   ese dibujo: enseñar lluvia con «Niebla» marcado es peor que no enseñar nada. */
+function selloAnima(escena) {
+  return JSON.stringify([animacionElegida(escena), escena.imagen]);
+}
+
+function muestraDeAnimacion(escena) {
+  const clave = claveAnima(escena);
+  const hecha = ANIMA.muestra[clave];
+  return ANIMA.abierta === clave && hecha && hecha.sello === selloAnima(escena)
+    ? hecha.url : '';
+}
+
+function elegirAnimacion(escena, cambio) {
+  ANIMA.borrador[claveAnima(escena)] = { ...animacionElegida(escena), ...cambio };
+  repintarVideo();
+}
+
+function tiraDeAnimacion(opciones, actual, elegir) {
+  return h('div', { clase: 'tira-anima' }, opciones.map(([id, nombre, pista]) =>
+    h('button', {
+      clase: 'mini' + (id === actual ? ' activo' : ''), title: pista,
+      'aria-pressed': id === actual ? 'true' : 'false',
+      onclick: () => elegir(id),
+    }, nombre)));
+}
+
+/* EN LA BARRA DE ABAJO y no debajo de la imagen: ahí quedaba fuera de la
+   pantalla, y un botón que hay que bajar a buscar en cada escena no se usa. */
+function botonAnimarEscena(escena) {
+  const clave = claveAnima(escena);
+  const abierta = ANIMA.abierta === clave;
+  return h('button', {
+    clase: 'mini anima-boton' + (escena.animacion || abierta ? ' activo' : ''),
+    'aria-expanded': abierta ? 'true' : 'false',
+    title: 'Dar movimiento a esta escena en el vídeo. No cuesta dinero',
+    onclick: () => {
+      ANIMA.abierta = abierta ? '' : clave;
+      repintarVideo();
+      if (!abierta) llevarA('.anima-escena', 'center');
+    },
+  }, escena.animacion ? '✦ Animada' : '✦ Animar');
+}
+
+/* Solo en vertical: `scrollIntoView` mueve también de lado, y lo que ocupa todo
+   el ancho acababa con la página corrida a la izquierda. */
+function llevarA(selector, bloque) {
+  const nodo = document.querySelector(selector);
+  const panel = $('#panel');
+  if (!nodo || !panel) return;
+  const r = nodo.getBoundingClientRect(), p = panel.getBoundingClientRect();
+  const margen = bloque === 'center' ? Math.max(8, (p.height - r.height) / 2) : 8;
+  panel.scrollTo({ top: panel.scrollTop + r.top - p.top - margen, behavior: 'smooth' });
+}
+
+/* Nada si la escena va quieta y el panel está cerrado: son doscientas. */
+function cuadroAnimarEscena(escena) {
+  const clave = claveAnima(escena);
+  const abierta = ANIMA.abierta === clave;
+  const puesta = escena.animacion;
+  if (!abierta && !puesta) return null;
+  const cuantas = ((PREVIA.ficha || {}).escenas || []).filter(x => x.animacion).length;
+  const caja = h('div', { clase: 'anima-escena' });
+  const nombreDeEfecto = id => (EFECTOS_ANIMA.find(x => x[0] === id) || [])[1] || id;
+
+  caja.appendChild(h('div', { clase: 'fila' },
+    h('span', {}, puesta
+      ? `✦ Animada: ${nombreDeEfecto(puesta.efecto)}, ${puesta.intensidad}`
+        + (puesta.relampago ? ', con relámpago' : '')
+      : `✦ Animar ${escena.id}`),
+    h('span', { clase: 'crece' }),
+    cuantas ? h('span', { clase: 'meta' },
+      cuantas === 1 ? '1 escena animada' : `${cuantas} escenas animadas`) : null));
+  if (!abierta) return caja;
+
+  const ahora = animacionElegida(escena);
+  const igual = puesta && JSON.stringify(
+    [puesta.efecto, puesta.intensidad, !!puesta.relampago]) === JSON.stringify(
+    [ahora.efecto, ahora.intensidad, !!ahora.relampago]);
+  const ocupada = !!ANIMA.haciendo;
+  caja.appendChild(tiraDeAnimacion(EFECTOS_ANIMA, ahora.efecto,
+    efecto => elegirAnimacion(escena, { efecto })));
+  caja.appendChild(h('div', { clase: 'fila' },
+    tiraDeAnimacion(FUERZAS_ANIMA, ahora.intensidad,
+      intensidad => elegirAnimacion(escena, { intensidad })),
+    h('button', {
+      clase: 'mini' + (ahora.relampago ? ' activo' : ''),
+      'aria-pressed': ahora.relampago ? 'true' : 'false',
+      title: 'Un destello a mitad de la escena. Va aparte: no toda lluvia es tormenta',
+      onclick: () => elegirAnimacion(escena, { relampago: !ahora.relampago }),
+    }, '⚡ Relámpago')));
+  caja.appendChild(h('div', { clase: 'fila' },
+    h('button', {
+      clase: 'mini', disabled: ocupada,
+      title: 'Hace unos segundos de esta escena animada y la enseña ahí arriba',
+      onclick: () => pedirMuestraAnimada(escena),
+    }, ANIMA.haciendo === clave ? 'preparando la muestra…' : '▶ Ver muestra'),
+    h('button', {
+      clase: 'mini primario', disabled: ANIMA.guardando || igual,
+      onclick: () => guardarAnimacion(escena, ahora),
+    }, igual ? 'Guardado' : puesta ? 'Guardar el cambio' : 'Animar esta escena'),
+    puesta ? h('button', {
+      clase: 'mini fantasma', disabled: ANIMA.guardando,
+      onclick: () => guardarAnimacion(escena, null),
+    }, 'Dejarla quieta') : null));
+  caja.appendChild(h('div', { clase: 'meta' },
+    'No redibuja la imagen ni cuesta dinero. Se verá en el vídeo la próxima vez '
+    + 'que lo montes, y solo se rehace esta escena.'));
+  return caja;
+}
+
+async function pedirMuestraAnimada(escena) {
+  const pid = videoAbierto().pid;
+  const clave = claveAnima(escena);
+  const sello = selloAnima(escena);
+  if (ANIMA.haciendo) return;
+  ANIMA.haciendo = clave;
+  repintarVideo();
+  try {
+    const datos = await pedir(
+      `${API.proyecto(pid)}/escenas/${escena.id}/animacion/muestra`,
+      { method: 'POST', cuerpo: animacionElegida(escena) });
+    seguirTrabajo(CLAVE_ANIMA_LIGHT, datos.trabajo_id, fin => {
+      ANIMA.haciendo = '';
+      const url = fin.estado === 'listo' ? urlDeResultado(fin.resultado) : '';
+      // el fichero se llama siempre igual: sin esto saldría la muestra de antes
+      if (url) ANIMA.muestra[clave] = { url: `${url}?v=${Date.now()}`, sello };
+      repintarVideo();
+      // y se enseña: el cuadro queda por encima de los botones
+      if (url && muestraDeAnimacion(escenaPrevia() || {})) {
+        llevarA('.previa-marco', 'start');
+      }
+    });
+  } catch (fallo) {
+    ANIMA.haciendo = '';
+    toast(fallo.message, true);
+    repintarVideo();
+  }
+}
+
+async function guardarAnimacion(escena, ficha) {
+  const pid = videoAbierto().pid;
+  const clave = claveAnima(escena);
+  ANIMA.guardando = true;
+  repintarVideo();
+  try {
+    const datos = await pedir(`${API.proyecto(pid)}/escenas/${escena.id}/animacion`,
+      { method: 'PUT', cuerpo: ficha || {} });
+    escena.animacion = datos.animacion;
+    delete ANIMA.borrador[clave];
+    if (!ficha) ANIMA.abierta = '';
+    // el render queda pendiente: sin esto, «Montar el vídeo» no aparecería
+    await refrescarFichasLight();
+  } catch (fallo) { toast(fallo.message, true); }
+  ANIMA.guardando = false;
+  repintarVideo();
 }
 
 

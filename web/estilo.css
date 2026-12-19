@@ -2032,7 +2032,7 @@ button.primario.grande { padding: 9px 18px; font-size: 14px; }
   background: #000; border: 1px solid var(--linea); border-radius: 12px;
   overflow: hidden; touch-action: pan-y;
 }
-.previa-marco > img {
+.previa-marco > img, .previa-marco > video {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
 }
 /* EL FORMATO VERTICAL: el marco toma la proporción del vídeo y se centra; a
@@ -2070,6 +2070,16 @@ button.primario.grande { padding: 9px 18px; font-size: 14px; }
 .previa-mandos button { min-height: 40px; }
 
 .previa-feedback { display: flex; flex-direction: column; gap: 8px; }
+/* animar la escena: un botón, y sus opciones solo al abrirlo */
+.anima-escena {
+  display: flex; flex-direction: column; gap: 10px; padding: 12px;
+  background: var(--hueco); border: 1px solid var(--linea); border-radius: 10px;
+}
+.anima-escena .fila { flex-wrap: wrap; gap: 8px; }
+.tira-anima { display: flex; flex-wrap: wrap; gap: 6px; }
+.anima-escena button.activo, .anima-boton.activo {
+  background: var(--marcado); color: var(--texto); border-color: var(--acento-borde);
+}
 .previa-nota {
   display: flex; align-items: baseline; gap: 8px;
   padding: 6px 10px; background: var(--hueco); border: 1px solid var(--linea);

@@ -4666,6 +4666,89 @@ def aceptar_imagen_obsoleta(pid: str, sid: str):
     return {"ok": True, "id": sid}
 
 
+def _imagen_de_escena(ctx, sid):
+    """El dibujo de un plano que existe, o el 404/409 que toque."""
+    plan = PASOS_MODULOS.p6_assets.plan_actual(ctx.proyecto, "assets", estado=ctx.estado) or {}
+    escena = next((e for e in (plan.get("escenas") or [])
+                   if str(e.get("id") or "") == sid), None)
+    if not escena:
+        raise ErrorApi(404, f"no hay ningun plano {sid} en este video")
+    relativa = _ruta_de_version(ctx, "assets", "escenas", f"{sid}.png")
+    if not relativa:
+        raise ErrorApi(409, f"{sid} todavia no tiene imagen que animar")
+    return escena, ctx.proyecto.ruta(*relativa.split("/"))
+
+
+def _animacion_pedida(cuerpo):
+    try:
+        return PASOS_MODULOS.animacion.normalizar(_cuerpo(cuerpo))
+    except ValueError as fallo:
+        raise ErrorApi(400, str(fallo))
+
+
+@app.put("/api/proyectos/{pid}/escenas/{sid}/animacion")
+def guardar_animacion(pid: str, sid: str, cuerpo: dict = Body(default=None)):
+    """Anima una escena al montar el video, o deja de animarla (sin 'efecto').
+
+    Vive en los params del render POR UNIDAD: solo queda por rehacer el clip de
+    ESA escena. No toca ninguna imagen y no cuesta dinero.
+    """
+    ctx = contexto(pid)
+    _imagen_de_escena(ctx, sid)
+    ficha = _animacion_pedida(cuerpo)
+    uid = f"escena:{sid}"
+    params = dict(ctx.estado.params("render") or {})
+    unidades = dict(params.get("unidades") or {})
+    propia = dict(unidades.get(uid) or {})
+    if ficha:
+        propia["animacion"] = ficha
+    else:
+        propia.pop("animacion", None)
+    # QUITARLA LO DEJA COMO SI NUNCA HUBIERA ESTADO: ni unidad vacia ni bloque
+    # vacio, que moverian la firma de un plano que vuelve a ser el de siempre.
+    if propia:
+        unidades[uid] = propia
+    else:
+        unidades.pop(uid, None)
+    if unidades:
+        params["unidades"] = unidades
+    else:
+        params.pop("unidades", None)
+    cambiado = ctx.estado.set_params("render", params)
+    ctx.bitacora.anotar("animacion_escena", "render",
+                        {"escena": sid, "animacion": ficha, "cambiado": cambiado})
+    return {"id": sid, "animacion": ficha, "cambiado": cambiado,
+            "estado": ctx.estado.estado_de("render")}
+
+
+def _muestra_de_animacion(avisar, ctx, sid, imagen, ficha, duracion):
+    avisar(0.05, f"animando {sid}")
+    carpeta = ctx.proyecto.ruta("previsualizaciones")
+    os.makedirs(carpeta, exist_ok=True)
+    destino = os.path.join(carpeta, f"animacion_{sid}.mp4")
+    PASOS_MODULOS.animacion.lanzar({"muestra": {
+        "imagen": imagen, "ficha": ficha, "destino": destino,
+        "duracion": duracion, "semilla": sid}}, carpeta, limite_s=600)
+    avisar(1.0, "muestra lista")
+    return {"url": url_de(ctx.id, destino, ctx.proyecto.raiz), "escena": sid}
+
+
+@app.post("/api/proyectos/{pid}/escenas/{sid}/animacion/muestra", status_code=202)
+def muestra_de_animacion(pid: str, sid: str, cuerpo: dict = Body(default=None)):
+    """Unos segundos de la escena animada, para verla antes de decidir."""
+    ctx = contexto(pid)
+    escena, imagen = _imagen_de_escena(ctx, sid)
+    ficha = _animacion_pedida(cuerpo)
+    if not ficha:
+        raise ErrorApi(400, "elige primero un efecto")
+    duracion = min(5.0, max(1.0, float(escena.get("duracion") or 5.0)))
+    trabajo_id = ctx.gestor.lanzar("animacion:muestra", _muestra_de_animacion,
+                                   ctx, sid, imagen, ficha, duracion, paso=None)
+    _registrar_trabajo(trabajo_id, ctx.id)
+    return {"trabajo_id": trabajo_id, "trabajo": ctx.gestor.estado(trabajo_id),
+            "eventos": f"/api/trabajos/{trabajo_id}/eventos"}
+
+
 @app.get("/api/proyectos/{pid}/previsualizacion")
 def leer_previsualizacion(pid: str):
     """Las piezas para ver el video sin montarlo. -> {escenas, audio, ...}"""
@@ -4683,6 +4766,7 @@ def leer_previsualizacion(pid: str):
     # lo mismo, y uno de los dos viejo.
     params_callouts = ctx.estado.params("callouts") or {}
     medir, banda = _medidor_de_subtitulo(ctx, plan)
+    params_render = ctx.estado.params("render") or {}
     escenas = []
     for escena in escenas_plan:
         sid = str(escena.get("id") or "")
@@ -4722,6 +4806,8 @@ def leer_previsualizacion(pid: str):
             # y si el dibujo que hay ya no es de lo que aqui se dice. Va vacio
             # cuando esta al dia: es una excepcion, no un campo de todos.
             **_obsolescencia(ctx, escena),
+            # si se mueve al montar, y como (pasos/animacion.py); null si no
+            "animacion": PASOS_MODULOS.animacion.de_params(params_render, sid),
             # EL CUADRO YA COMPUESTO, cuando existe, y manda sobre todo lo
             # demas. `p7_callouts.previsualizar` compone lo MISMO que renderiza
             # `p8_render` --la imagen dentro del transform de camara, la capa
@@ -4748,7 +4834,7 @@ def leer_previsualizacion(pid: str):
                  "hasta": round(float(t.get("hasta") or 0.0), 3)}
                 for t in trozos],
         })
-    render = ctx.estado.params("render") or {}
+    render = params_render
     return {
         "escenas": escenas,
         "audio": _audio_de_la_toma(ctx),
