@@ -46,6 +46,9 @@ EFECTOS = {
     "fuego": "Fuego",
 }
 INTENSIDADES = {"suave": "Suave", "intensa": "Intensa"}
+#: Lo que hacen las luces DIBUJADAS (farolas, neones, ventanas). Va aparte del
+#: efecto, como el relampago: se combina con cualquiera. Vacio = quietas.
+LUCES = {"": "Quietas", "brillo": "Más luz", "parpadeo": "Parpadeo"}
 
 #: El lado largo con el que se trabaja. El dibujo sale de 1536 y el video de
 #: 1920: mas no ensena nada que no hubiera y se paga en cada fotograma.
@@ -83,8 +86,16 @@ def normalizar(ficha):
     if intensidad not in INTENSIDADES:
         raise ValueError(f"no existe la intensidad «{intensidad}»: "
                          f"{', '.join(INTENSIDADES)}")
-    return {"efecto": efecto, "intensidad": intensidad,
-            "relampago": bool(ficha.get("relampago"))}
+    luces = str(ficha.get("luces") or "").strip().lower()
+    if luces not in LUCES:
+        raise ValueError(f"no existe «{luces}» para las luces: brillo, parpadeo")
+    limpia = {"efecto": efecto, "intensidad": intensidad,
+              "relampago": bool(ficha.get("relampago"))}
+    if luces:
+        # solo si se piden: con un «luces: ""» de mas, los clips animados antes de
+        # que existiera esta opcion parecerian cambiados y se montarian otra vez
+        limpia["luces"] = luces
+    return limpia
 
 
 def de_params(params, sid):
@@ -252,6 +263,8 @@ class Animador:
         preparar = getattr(self, f"_preparar_{self.efecto}", None)
         if preparar:
             preparar()
+        if self.ficha.get("luces"):
+            self._preparar_luces()
 
     # ---- el movimiento
 
@@ -302,6 +315,8 @@ class Animador:
         pintar = getattr(self, f"_pintar_{self.efecto}", None)
         if pintar:
             im = pintar(im, t, mx, my, mx2, my2)
+        if self.ficha.get("luces"):
+            im = self._pintar_luces(im, t, mx2, my2)
         if self.ficha["relampago"]:
             golpe = self._relampago(t)
             if golpe > 0:
@@ -320,6 +335,83 @@ class Animador:
             luz += max(0, 1 - abs(t - g) / .10)
             luz += .7 * max(0, 1 - abs(t - g - .28) / .22)
         return fuerza * luz
+
+    # ---- las luces del dibujo
+
+    def _preparar_luces(self):
+        """Donde hay una luz encendida, y cual es cada una.
+
+        LUZ NO ES LO MISMO QUE CLARO. Una cara iluminada o una pared blanca son
+        claras y no alumbran: se pide que destaque sobre lo que tiene alrededor
+        y que sea de lo mas brillante del dibujo entero.
+        """
+        cv, np = self.cv, self.np
+        media = cv.resize(self.img, (self.w2, self.h2), interpolation=cv.INTER_AREA)
+        brillo = media.max(2).astype(np.float32) / 255
+        entorno = cv.GaussianBlur(brillo, (0, 0), self.w2 / 12.0)
+        corte = max(.80, min(.93, float(np.percentile(brillo, 97)) - .06))
+        luz = (np.clip((brillo - corte) / .10, 0, 1)
+               * np.clip((brillo - entorno - .16) / .16, 0, 1))
+        luz = cv.morphologyEx(luz, cv.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        # cada luz parpadea por su cuenta; las motas pegadas son la misma
+        junta = cv.dilate((luz > .3).astype(np.uint8), np.ones((15, 15), np.uint8))
+        self.cuantas_luces, self.cual_luz = cv.connectedComponents(junta)
+        # con un poco de borde: si no, al apagarse queda encendido el contorno
+        self.luz_dibujo = cv.GaussianBlur(
+            cv.dilate(luz, cv.getStructuringElement(cv.MORPH_ELLIPSE, (9, 9))),
+            (0, 0), 2)
+        self.luz_color = media.astype(np.float32) / 255 * luz[:, :, None]
+        # Una escena con media pantalla encendida no puede latir entera: cansa, y
+        # a quien es sensible a los destellos le puede sentar mal.
+        self.freno_luces = float(np.clip(1.25 - luz.mean() / .12, .25, 1))
+        self.azar_luces = np.random.default_rng(zlib.crc32(b"luces")).random(
+            (self.cuantas_luces, 4)).astype(np.float32)
+
+    def _fuerza_luces(self, t):
+        """Lo encendida que esta cada luz ahora. 1 = como en el dibujo."""
+        np = self.np
+        a, b, c, d = self.azar_luces.T
+        if self.ficha.get("luces") == "brillo":
+            # sube al empezar y respira despacio
+            sube = min(1.0, .35 + t / 1.2)
+            return 1 + (.9 if self.fuerte else .45) * sube * (
+                1 + .18 * np.sin(t * 1.9 + a * 6.28))
+        # PARPADEO DE TUBO VIEJO: casi siempre encendida, con bajones cortos y
+        # sin compas. Dos ondas que no casan marcan cuando toca; como mucho dos
+        # o tres bajones por segundo, y cada luz a su aire.
+        onda = (np.sin(t * (4.1 + 2.2 * a) + b * 6.28)
+                + np.sin(t * (6.7 + 2.6 * c) + d * 6.28)) / 2
+        bajon = np.clip((onda - (.18 if self.fuerte else .42)) / .22, 0, 1)
+        hondo = (.85 if self.fuerte else .55) * self.freno_luces
+        temblor = .05 * np.sin(t * 17 + a * 6.28) * self.freno_luces
+        return (1.25 if self.fuerte else 1.12) + temblor - (hondo + .1) * bajon
+
+    def _pintar_luces(self, im, t, mx2, my2):
+        cv, np = self.cv, self.np
+        fuerza = self._fuerza_luces(t).astype(np.float32)
+        fuerza[0] = 1
+        capa = cv.GaussianBlur(fuerza[self.cual_luz], (0, 0), 2)
+        # la luz misma: sube o se apaga donde esta dibujada
+        cambio = self._a_media(self.luz_dibujo * (capa - 1), mx2, my2)
+        im = im.astype(np.float32)
+        # sin pasar del tope del canal que mas tiene: subirlos todos quema el
+        # rojo, sigue subiendo el verde y un neon naranja acaba amarillo
+        im *= np.minimum(1 + self._entero(cambio), 255 / np.maximum(im.max(2), 1)
+                         )[:, :, None]
+        # y lo que alumbra alrededor: un resplandor de su color, corto y largo
+        chico = cv.resize(self.luz_color * np.clip(capa, 0, 2.2)[:, :, None],
+                          (self.w2 // 4, self.h2 // 4), interpolation=cv.INTER_AREA)
+        halo = (.9 * cv.GaussianBlur(chico, (0, 0), self.w2 / 260.0)
+                + 1.5 * cv.GaussianBlur(chico, (0, 0), self.w2 / 60.0))
+        halo = self._a_media(cv.resize(halo, (self.w2, self.h2)), mx2, my2)
+        tope = (.75 if self.fuerte else .42)
+        if self.ficha.get("luces") == "brillo":
+            # que entre desde cero: en el primer fotograma es casi el dibujo
+            tope *= min(1.0, .35 + t / 1.2)
+        dentro = self._entero(self._a_media(self.luz_dibujo, mx2, my2))
+        halo = (np.minimum(self._entero(halo) * tope, .8)
+                * (1 - .75 * dentro)[:, :, None])
+        return np.clip(im + (255 - np.minimum(im, 255)) * halo, 0, 255).astype(np.uint8)
 
     # ---- polvo
 

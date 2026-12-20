@@ -51,7 +51,8 @@ def probar_lo_elegido():
     igual(animacion.normalizar({"efecto": "lluvia"}),
           {"efecto": "lluvia", "intensidad": "suave", "relampago": False},
           "los defectos")
-    for malo in ({"efecto": "nieve"}, {"efecto": "lluvia", "intensidad": "x"}, [1]):
+    for malo in ({"efecto": "nieve"}, {"efecto": "lluvia", "intensidad": "x"},
+                 {"efecto": "lluvia", "luces": "x"}, [1]):
         try:
             animacion.normalizar(malo)
             ok(False, f"deberia rechazar {malo}")
@@ -143,6 +144,42 @@ def probar_los_fotogramas(carpeta):
        and rayo._relampago(4.0) == 0, "el relampago va a mitad y se apaga")
 
 
+def probar_las_luces(carpeta):
+    print("\n  las luces")
+    igual(animacion.normalizar({"efecto": "lluvia", "luces": "Brillo"})["luces"],
+          "brillo", "se guarda lo elegido para las luces")
+    ok("luces" not in animacion.normalizar({"efecto": "lluvia", "luces": ""}),
+       "sin luces no se apunta nada: los clips de antes siguen valiendo")
+    # dos farolas en la noche, y un muro claro y parejo que NO es una luz
+    imagen = np.full((1024, 1536, 3), 30, np.uint8)
+    imagen[300:380, 300:360] = imagen[300:380, 1100:1160] = (150, 225, 255)
+    imagen[700:, :] = 150
+    ruta = os.path.join(carpeta, "farolas.png")
+    cv2.imencode(".png", imagen)[1].tofile(ruta)
+    cv2.imencode(".png", np.zeros((512, 768), np.uint16))[1].tofile(
+        animacion._ruta_profundidad(ruta))
+    def de(luces):
+        return animacion.Animador(ruta, {"efecto": "profundidad", "luces": luces,
+                                         "intensidad": "intensa"}, 4.0, "S1", hilos=2)
+    quieta, brillo, parpadeo = de(""), de("brillo"), de("parpadeo")
+    igual(parpadeo.cuantas_luces - 1, 2, "encuentra las dos farolas y no el muro")
+    base = quieta.fotograma(2.0).astype(int)
+    cerca = (slice(380, 470), slice(330, 500))
+    muro = (slice(1100, 1270), slice(0, 1900))
+    mas = brillo.fotograma(2.0).astype(int)
+    ok((mas - base)[cerca].mean() > 4, "«mas luz» alumbra alrededor de la farola")
+    ok(abs((mas - base)[muro].mean()) < 3, "y el muro se queda como estaba")
+    izq, der = [], []
+    for numero in range(60):
+        f = parpadeo._fuerza_luces(numero / 30.0)
+        izq.append(float(f[1])); der.append(float(f[2]))
+    ok(max(izq) - min(izq) > .4, "el parpadeo se nota")
+    ok(max(abs(a - b) for a, b in zip(izq, der)) > .3, "cada luz va a su aire")
+    for serie in (izq, der):
+        bajones = sum(1 for a, b in zip(serie, serie[1:]) if a > .8 >= b)
+        ok(bajones <= 6, f"no pasa de tres bajones por segundo ({bajones} en 2 s)")
+
+
 def probar_la_muestra(carpeta):
     print("\n  la muestra")
     ruta = _dibujo(carpeta, 1536, 1024, "muestra.png")
@@ -169,6 +206,7 @@ def main():
         probar_lo_elegido()
         probar_que_ensucia(os.path.join(carpeta, "proyectos"))
         probar_los_fotogramas(carpeta)
+        probar_las_luces(carpeta)
         # en otro proceso la cache es la de verdad: se le pone ahi su mapa y se
         # quita al acabar
         animacion.CACHE = os.path.join(medios.RAIZ_ESTUDIO, "cache")

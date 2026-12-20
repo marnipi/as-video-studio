@@ -290,6 +290,9 @@ Lo que no se deduce del código:
   lejano no se mueve.
 - **La transición entre cerca y lejos es ancha a propósito.** Estrecha, parte las
   caras u ondula lo recto que haya junto al personaje.
+- **Las luces (`luces`: brillo o parpadeo) van aparte del efecto**, como el
+  relámpago. El parpadeo no pasa de tres bajones por segundo y se frena si la luz
+  ocupa mucha pantalla: los destellos grandes y rápidos pueden sentar mal.
 - **El modelo de profundidad (99 MB) se baja la primera vez** a `cache/modelos`,
   que `asvs actualizar` no toca, con la versión y la huella fijas.
 - **Si una escena no se puede animar sale quieta, se dice y queda pendiente**: el

@@ -8359,6 +8359,16 @@ const FUERZAS_ANIMA = [
   ['intensa', 'Intensa', 'más movimiento y más efecto'],
 ];
 
+// van aparte, como el relámpago: pulsar la que está puesta la quita
+const LUCES_ANIMA = [
+  ['brillo', '💡 Más luz', 'las luces del dibujo alumbran más: farolas, neones, ventanas'],
+  ['parpadeo', '💡 Parpadeo', 'las luces del dibujo fallan a ratos, cada una a su aire'],
+];
+
+function nombreDeLuces(id) {
+  return { brillo: 'más luz', parpadeo: 'luces que parpadean' }[id] || '';
+}
+
 function claveAnima(escena) { return `${videoAbierto().pid}/${escena.id}`; }
 
 function animacionElegida(escena) {
@@ -8435,6 +8445,7 @@ function cuadroAnimarEscena(escena) {
     h('span', {}, puesta
       ? `✦ Animada: ${nombreDeEfecto(puesta.efecto)}, ${puesta.intensidad}`
         + (puesta.relampago ? ', con relámpago' : '')
+        + (puesta.luces ? `, ${nombreDeLuces(puesta.luces)}` : '')
       : `✦ Animar ${escena.id}`),
     h('span', { clase: 'crece' }),
     cuantas ? h('span', { clase: 'meta' },
@@ -8443,8 +8454,8 @@ function cuadroAnimarEscena(escena) {
 
   const ahora = animacionElegida(escena);
   const igual = puesta && JSON.stringify(
-    [puesta.efecto, puesta.intensidad, !!puesta.relampago]) === JSON.stringify(
-    [ahora.efecto, ahora.intensidad, !!ahora.relampago]);
+    [puesta.efecto, puesta.intensidad, !!puesta.relampago, puesta.luces || '']) === JSON.stringify(
+    [ahora.efecto, ahora.intensidad, !!ahora.relampago, ahora.luces || '']);
   const ocupada = !!ANIMA.haciendo;
   caja.appendChild(tiraDeAnimacion(EFECTOS_ANIMA, ahora.efecto,
     efecto => elegirAnimacion(escena, { efecto })));
@@ -8456,7 +8467,9 @@ function cuadroAnimarEscena(escena) {
       'aria-pressed': ahora.relampago ? 'true' : 'false',
       title: 'Un destello a mitad de la escena. Va aparte: no toda lluvia es tormenta',
       onclick: () => elegirAnimacion(escena, { relampago: !ahora.relampago }),
-    }, '⚡ Relámpago')));
+    }, '⚡ Relámpago'),
+    tiraDeAnimacion(LUCES_ANIMA, ahora.luces || '',
+      luces => elegirAnimacion(escena, { luces: luces === ahora.luces ? '' : luces }))));
   caja.appendChild(h('div', { clase: 'fila' },
     h('button', {
       clase: 'mini', disabled: ocupada,
