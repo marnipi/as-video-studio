@@ -51,7 +51,7 @@ def probar_lo_elegido():
     igual(animacion.normalizar({"efecto": "lluvia"}),
           {"efecto": "lluvia", "intensidad": "suave", "relampago": False},
           "los defectos")
-    for malo in ({"efecto": "nieve"}, {"efecto": "lluvia", "intensidad": "x"},
+    for malo in ({"efecto": "granizo"}, {"efecto": "lluvia", "intensidad": "x"},
                  {"efecto": "lluvia", "luces": "x"}, [1]):
         try:
             animacion.normalizar(malo)
@@ -59,7 +59,7 @@ def probar_lo_elegido():
         except ValueError:
             ok(True, "")
     params = {"unidades": {"escena:S002": {"animacion": {"efecto": "niebla"}},
-                           "escena:S003": {"animacion": {"efecto": "nieve"}}}}
+                           "escena:S003": {"animacion": {"efecto": "granizo"}}}}
     igual(animacion.de_params(params, "S002")["efecto"], "niebla", "se lee la suya")
     igual(animacion.de_params(params, "S001"), None, "la de al lado va quieta")
     igual(animacion.de_params(params, "S003"), None,
@@ -144,6 +144,35 @@ def probar_los_fotogramas(carpeta):
        and rayo._relampago(4.0) == 0, "el relampago va a mitad y se apaga")
 
 
+def probar_la_nieve(carpeta):
+    print("\n  la nieve")
+    imagen = np.full((1024, 1536, 3), 30, np.uint8)
+    ruta = os.path.join(carpeta, "noche.png")
+    cv2.imencode(".png", imagen)[1].tofile(ruta)
+    # media pantalla esta cerca: ahi no puede caer la nieve fina del fondo
+    fondo = np.zeros((512, 768), np.uint16)
+    fondo[:, 384:] = 65535
+    cv2.imencode(".png", fondo)[1].tofile(animacion._ruta_profundidad(ruta))
+    cuanta = {}
+    for fuerza in animacion.INTENSIDADES:
+        a = animacion.Animador(ruta, {"efecto": "nieve", "intensidad": fuerza},
+                               60.0, "S1", hilos=2)
+        for t in (1.0, 59.0):
+            blanco = a.fotograma(t).min(2) > 70
+            cuanta[fuerza, t] = float(blanco.mean())
+            ok(blanco[:, :600].mean() > 1.3 * blanco[:, -600:].mean(),
+               f"{fuerza} t={t}: la fina cae detras de lo que esta cerca")
+            ok(blanco[:300].any() and blanco[-300:].any(),
+               f"{fuerza} t={t}: nieva de arriba abajo, tambien al final")
+        # de un fotograma al siguiente baja un poco: ni salta ni sube
+        uno, otro = (cv2.cvtColor(a.fotograma(t), cv2.COLOR_BGR2GRAY)
+                     .astype(np.float32) for t in (2.0, 2.0 + 1 / 30))
+        (_, baja), _ = cv2.phaseCorrelate(uno, otro)
+        ok(0 < baja < 25, f"{fuerza}: cae despacio ({baja:.1f} px por fotograma)")
+    ok(cuanta["intensa", 1.0] > 1.5 * cuanta["suave", 1.0], "la intensa nieva mas")
+    ok(cuanta["intensa", 1.0] < .12, "y deja ver el dibujo")
+
+
 def probar_las_luces(carpeta):
     print("\n  las luces")
     igual(animacion.normalizar({"efecto": "lluvia", "luces": "Brillo"})["luces"],
@@ -206,6 +235,7 @@ def main():
         probar_lo_elegido()
         probar_que_ensucia(os.path.join(carpeta, "proyectos"))
         probar_los_fotogramas(carpeta)
+        probar_la_nieve(carpeta)
         probar_las_luces(carpeta)
         # en otro proceso la cache es la de verdad: se le pone ahi su mapa y se
         # quita al acabar

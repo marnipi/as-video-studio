@@ -278,7 +278,7 @@ tanda de fallos. Lo que hay que saber para no deshacerlo:
 ## Las escenas animadas (diciembre de 2026)
 
 El botón «Animar» de la pantalla de Imágenes mueve una escena al montar
-(`pasos/animacion.py`): profundidad, más polvo, lluvia, niebla o fuego, y un
+(`pasos/animacion.py`): profundidad, más polvo, lluvia, nieve, niebla o fuego, y un
 relámpago aparte. Todo en el procesador de la máquina, sin ninguna API: 0 €.
 Lo que no se deduce del código:
 

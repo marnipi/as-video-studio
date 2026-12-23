@@ -5,7 +5,7 @@ encima. Aqui se anima EL DIBUJO, plano a plano y solo los que se elijan:
 
   - PROFUNDIDAD: un modelo pequeno (Depth Anything V2 Small, Apache 2.0) dice
     que esta cerca y que esta lejos, y lo cercano se mueve mas que el fondo.
-  - AMBIENTE: polvo, lluvia, niebla o fuego, pintados encima fotograma a
+  - AMBIENTE: polvo, lluvia, nieve, niebla o fuego, pintados encima fotograma a
     fotograma; y un relampago, que va aparte porque no toda lluvia es tormenta.
 
 TODO CORRE EN ESTA MAQUINA Y SIN TARJETA GRAFICA. No genera ninguna imagen ni
@@ -42,6 +42,7 @@ EFECTOS = {
     "profundidad": "Solo profundidad",
     "polvo": "Polvo en la luz",
     "lluvia": "Lluvia",
+    "nieve": "Nieve",
     "niebla": "Niebla",
     "fuego": "Fuego",
 }
@@ -485,6 +486,48 @@ class Animador:
             total += capa * (lejos if k == 0 else 1)
         total = cv.GaussianBlur(total, (0, 0), .75) * 1.5
         return self._aclarar(im, np.minimum(total, 1), (1., .93, .88))
+
+    # ---- nieve
+
+    def _preparar_nieve(self):
+        self.copos = self.azar.random((2500, 6))
+
+    def _pintar_nieve(self, im, t, mx, my, mx2, my2):
+        cv, np = self.cv, self.np
+        # (cuantos, radio, caida en altos de cuadro por segundo, luz, desenfoque)
+        capas = (((1800, 1.05, .10, .72, .7), (520, 2.2, .17, .90, .8),
+                  (62, 6.5, .34, .52, 3.2))
+                 if self.fuerte else
+                 ((800, .95, .08, .62, .7), (220, 1.9, .13, .85, .8),
+                  (24, 5.2, .26, .45, 3.0)))
+        lejos = np.clip((.62 - self._a_media(self.cerca, mx2, my2)) / .15, 0, 1)
+        total = np.zeros((self.h2, self.w2), np.float32)
+        # en vertical el cuadro es el doble de alto: la misma caida en pixeles
+        alto = self.h2 / 640.0
+        # El viento es lo RECORRIDO y no la velocidad: asi una racha empuja y
+        # afloja, y ningun copo da un salto.
+        viento = ((.050 if self.fuerte else .022) * t
+                  + (.022 if self.fuerte else .010) * np.sin(t * .9))
+        desde = 0
+        for k, (cuantos, radio, caida, luz, borroso) in enumerate(capas):
+            capa = np.zeros_like(total)
+            for a, b, v, r, f, g in self.copos[desde:desde + cuantos]:
+                y = ((b + caida / alto * t * (.75 + .5 * v)) % 1.12 - .06) * self.h2
+                # cada copo se mece a su aire; el de cerca, mas
+                x = ((a - viento * (1 + .8 * k) + (.006 + .005 * k)
+                      * np.sin(t * (.9 + 1.3 * g) + f * 6.28)) % 1.08 - .04) * self.w2
+                cv.circle(capa, (int(x * 16), int(y * 16)),
+                          int(radio * (.6 + .8 * r) * 16),
+                          float(luz * (.55 + .45 * f)), -1, cv.LINE_AA, 4)
+            desde += cuantos
+            capa = cv.GaussianBlur(capa, (0, 0), borroso)
+            # los finos caen DETRAS de lo que esta cerca; los demas, delante
+            total += capa * (lejos if k == 0 else 1)
+        # un velo frio, muy leve: el aire con nieve no es negro limpio
+        frio = np.array([1.05, 1.0, .95] if self.fuerte else [1.025, 1.0, .975],
+                        np.float32)
+        im = np.clip(im * frio, 0, 255)
+        return self._aclarar(im, np.minimum(total, .95), (1., .98, .95))
 
     # ---- niebla
 

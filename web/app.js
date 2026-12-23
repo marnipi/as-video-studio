@@ -8351,6 +8351,7 @@ const EFECTOS_ANIMA = [
   ['profundidad', 'Solo profundidad', 'lo cercano se mueve más que el fondo, sin nada encima'],
   ['polvo', 'Polvo', 'motas flotando en la luz: interiores, recuerdos, calma'],
   ['lluvia', 'Lluvia', 'para escenas de exterior'],
+  ['nieve', 'Nieve', 'copos que caen despacio; luce sobre todo de noche o en escenas oscuras'],
   ['niebla', 'Niebla', 'bancos que pasan por el fondo'],
   ['fuego', 'Fuego', 'la luz tiembla y suben pavesas; si hay llamas dibujadas, se mueven'],
 ];
